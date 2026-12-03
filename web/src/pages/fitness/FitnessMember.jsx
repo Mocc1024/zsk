@@ -328,7 +328,7 @@ export default function FitnessMember() {
       <Modal title={`会员卡管理 - ${activeMember?.name || ''}`} open={cardOpen} onCancel={() => setCardOpen(false)}
         onOk={handleCard} okText="保存" cancelText="取消" width={520} destroyOnClose>
         <Form form={cardForm} layout="vertical" preserve={false}>
-          <Form.Item name="card_date" label="选择日期时间" rules={[{ required: true, message: '请选择日期时间' }]}>
+          <Form.Item name="card_date" label="办理时间" rules={[{ required: true, message: '请选择办理时间' }]}>
             <DatePicker showTime format={fmt} style={{ width: '100%' }} />
           </Form.Item>
           <Form.Item name="start_date" label="有效期开始" rules={[{ required: true, message: '请选择开始日期' }]}>

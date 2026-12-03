@@ -305,7 +305,7 @@ export default function FitnessCoach() {
                     {active && hasPermission('fitness.coach.bind-store') && <Button type="link" size="small" onClick={() => openBind(record, 'store')}>绑定门店</Button>}
                     {active && hasPermission('fitness.coach.bind-students') && <Button type="link" size="small" onClick={() => openBind(record, 'students')}>绑定学员</Button>}
                     {active && hasPermission('fitness.coach.performance') && <>
-                      <Button type="link" size="small" onClick={() => openPerf(record)}>绩效管理</Button>
+                      <Button type="link" size="small" onClick={() => openPerf(record)}>新增绩效</Button>
                       <Button type="link" size="small" onClick={async () => { setPerfCoach(record); await fetchPerfList(record.id); setPerfDrawerOpen(true); }}>绩效记录</Button>
                     </>}
                     {active && hasPermission('fitness.coach.resign') && (
@@ -371,8 +371,8 @@ export default function FitnessCoach() {
         </Form>
       </Modal>
 
-      {/* 绩效管理弹框（必填，单选学员） */}
-      <Modal title="绩效管理" open={perfOpen} onCancel={() => setPerfOpen(false)}
+      {/* 新增绩效弹框（必填，单选学员） */}
+      <Modal title="新增绩效" open={perfOpen} onCancel={() => setPerfOpen(false)}
         onOk={handlePerf} okText="保存" cancelText="取消" width={520} destroyOnClose>
         <Form form={perfForm} layout="vertical" preserve={false}>
           <Form.Item name="perf_date" label="选择日期时间" rules={[{ required: true, message: '请选择日期时间' }]}>

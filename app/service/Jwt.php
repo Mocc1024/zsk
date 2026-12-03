@@ -106,10 +106,14 @@ class Jwt
 
     /**
      * C 端用户 Refresh Token 有效期（秒）
+     *
+     * 前台登录会话的绝对上限：最长 24 小时。
+     * 即使 .env 配了更大的值也会在这里被夹住，避免配置遗漏导致会话过长。
      */
     public static function userRefreshTtl(): int
     {
-        return (int) (env('USER_JWT_REFRESH_TTL') ?: 604800);
+        $ttl = (int) (env('USER_JWT_REFRESH_TTL') ?: 86400);
+        return min($ttl, 86400);
     }
 
     protected static function base64UrlEncode(string $data): string
