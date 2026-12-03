@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  Button, Card, DatePicker, Form, Input, InputNumber, Modal, Popconfirm, Select,
-  Space, Table, Tag, Typography, Upload, message, Drawer, List, Transfer, Image,
+  Button, Card, DatePicker, Empty, Form, Input, InputNumber, Modal, Popconfirm, Select,
+  Space, Statistic, Table, Tag, Typography, Upload, message, Drawer, List, Transfer, Image,
 } from 'antd';
 import { EditOutlined, PlusOutlined, SearchOutlined, InboxOutlined, UndoOutlined, ExportOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { fitnessCoachApi, fitnessStoreApi, uploadApi } from '../../api';
+import { fitnessCoachApi, fitnessStoreApi, uploadApi, fitnessBookingApi } from '../../api';
 import { useAuth } from '../../store/AuthContext';
 import { CoverUpload } from '../../components/UploadFile';
 import { downloadExport } from '../../utils/export';
@@ -84,6 +84,10 @@ export default function FitnessCoach() {
   const [perfDrawerOpen, setPerfDrawerOpen] = useState(false);
   const [perfStudents, setPerfStudents] = useState([]);
 
+  const [bookingCoach, setBookingCoach] = useState(null);
+  const [bookingDrawerOpen, setBookingDrawerOpen] = useState(false);
+  const [bookingRecords, setBookingRecords] = useState([]);
+
   const fetchList = useCallback(async () => {
     setLoading(true);
     try {
@@ -101,17 +105,13 @@ export default function FitnessCoach() {
     setPerfList(res.data.list || []);
   }, []);
 
-  const loadStudents = async (coachId = 0) => {
+  const loadStudents = async () => {
     const res = await fitnessCoachApi.students({ keyword: '' });
     const rows = res.data || [];
-    setStudentPool(rows.map((m) => {
-      const boundByOther = Number(m.coach_id) > 0 && Number(m.coach_id) !== Number(coachId);
-      return {
-        key: m.id,
-        title: `${m.name}（${m.mobile || '无手机号'}）${boundByOther ? ` · 已属${m.coach_name || '其他教练'}` : ''}`,
-        disabled: boundByOther,
-      };
-    }));
+    setStudentPool(rows.map((m) => ({
+      key: m.id,
+      title: `${m.name}（${m.mobile || '无手机号'}）${(m.coach_names || []).length ? ` · 已绑定：${m.coach_names.join('、')}` : ''}`,
+    })));
     return rows;
   };
 
@@ -161,8 +161,8 @@ export default function FitnessCoach() {
     if (mode === 'store') {
       bindForm.setFieldsValue({ store_id: record.store_id || undefined });
     } else {
-      const rows = await loadStudents(record.id);
-      const bound = (rows || []).filter((m) => Number(m.coach_id) === Number(record.id)).map((m) => m.id);
+      const rows = await loadStudents();
+      const bound = (rows || []).filter((m) => (m.coach_ids || []).map(Number).includes(Number(record.id))).map((m) => m.id);
       bindForm.setFieldsValue({ member_ids: bound });
       setSelectedStudents(bound);
     }
@@ -238,6 +238,51 @@ export default function FitnessCoach() {
     message.success(`已导出 ${res.data?.count ?? 0} 条记录`);
   };
 
+  const fetchBookingList = async (coachId) => {
+    const res = await fitnessBookingApi.listByCoach(coachId, { limit: 200 });
+    setBookingRecords(res.data?.list || []);
+  };
+
+  const openBookingDrawer = async (record) => {
+    setBookingCoach(record);
+    setBookingDrawerOpen(true);
+    await fetchBookingList(record.id);
+  };
+
+  const handleBookingCancel = async (id) => {
+    const res = await fitnessBookingApi.cancel(id);
+    message.success(res.msg || '已取消预约');
+    if (bookingCoach) await fetchBookingList(bookingCoach.id);
+  };
+
+  const handleExportBookings = async () => {
+    if (!bookingCoach) return;
+    const res = await fitnessBookingApi.exportList(bookingCoach.id);
+    downloadExport(res, `约课记录_${bookingCoach.name}.csv`);
+    message.success(`已导出 ${res.data?.count ?? 0} 条记录`);
+  };
+
+  const groupedBookings = () => {
+    const today = dayjs().format('YYYY-MM-DD');
+    const tomorrow = dayjs().add(1, 'day').format('YYYY-MM-DD');
+    const groups = [
+      { key: 'today', title: '今天', color: 'blue', items: [] },
+      { key: 'tomorrow', title: '明天', color: 'green', items: [] },
+      { key: 'future', title: '之后', color: 'cyan', items: [] },
+      { key: 'past', title: '已过期', color: 'default', items: [] },
+      { key: 'cancelled', title: '已取消', color: 'default', items: [] },
+    ];
+    bookingRecords.forEach((r) => {
+      if (r.cancelled) { groups[4].items.push(r); return; }
+      const d = String(r.start_time || '').slice(0, 10);
+      if (d === today) groups[0].items.push(r);
+      else if (d === tomorrow) groups[1].items.push(r);
+      else if (d > today) groups[2].items.push(r);
+      else groups[3].items.push(r);
+    });
+    return groups.filter((g) => g.items.length > 0);
+  };
+
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
@@ -308,6 +353,9 @@ export default function FitnessCoach() {
                       <Button type="link" size="small" onClick={() => openPerf(record)}>新增绩效</Button>
                       <Button type="link" size="small" onClick={async () => { setPerfCoach(record); await fetchPerfList(record.id); setPerfDrawerOpen(true); }}>绩效记录</Button>
                     </>}
+                    {hasPermission('fitness.booking.list') && (
+                      <Button type="link" size="small" onClick={() => openBookingDrawer(record)}>约课情况</Button>
+                    )}
                     {active && hasPermission('fitness.coach.resign') && (
                       <Popconfirm title="确认办理离职？名下存在学员时将被拒绝，请先解绑" onConfirm={() => handleResign(record)}>
                         <Button type="link" size="small" danger>离职</Button>
@@ -349,20 +397,21 @@ export default function FitnessCoach() {
 
       {/* 绑定门店 / 绑定学员 */}
       <Modal title={bindMode === 'store' ? '绑定门店' : '绑定学员'} open={bindOpen} onCancel={() => setBindOpen(false)}
-        onOk={handleBind} okText="保存" cancelText="取消" width={bindMode === 'store' ? 480 : 860} destroyOnClose>
+        className={bindMode === 'students' ? 'resizable-bind-modal' : undefined}
+        onOk={handleBind} okText="保存" cancelText="取消" width={bindMode === 'store' ? 480 : 1080} destroyOnClose>
         <Form form={bindForm} layout="vertical" preserve={false}>
           {bindMode === 'store' ? (
             <Form.Item name="store_id" label="门店" rules={[{ required: true, message: '请选择门店' }]}>
               <Select placeholder="请选择门店" options={stores.map((s) => ({ label: s.name, value: s.id }))} />
             </Form.Item>
           ) : (
-            <Form.Item name="member_ids" label="学员列表（一个学员只能绑定一个教练）">
+            <Form.Item name="member_ids" label="学员列表（一个学员可绑定多个教练，允许选择已被其他教练绑定的学员）">
               <Transfer
                 dataSource={studentPool}
                 targetKeys={selectedStudents}
                 onChange={(keys) => { setSelectedStudents(keys); bindForm.setFieldsValue({ member_ids: keys }); }}
                 render={(item) => item.title}
-                listStyle={{ width: 360, height: 420 }}
+                listStyle={{ height: 580 }}
                 titles={['可绑定', '已绑定']}
                 showSearch
               />
@@ -416,6 +465,64 @@ export default function FitnessCoach() {
             </List.Item>
           )}
         />
+      </Drawer>
+
+      {/* 约课情况抽屉：按时间远近分组，越近越显眼，支持导出 */}
+      <Drawer title={`约课情况 - ${bookingCoach?.name || ''}`} open={bookingDrawerOpen}
+        onClose={() => setBookingDrawerOpen(false)} width={820}
+        extra={hasPermission('fitness.booking.list') && (
+          <Button size="small" icon={<ExportOutlined />} onClick={handleExportBookings}>导出Excel</Button>
+        )}>
+        <div style={{ display: 'flex', gap: 32, marginBottom: 20, padding: '12px 16px', background: '#fafafa', borderRadius: 8 }}>
+          <Statistic title="有预约" value={bookingRecords.filter((r) => !r.cancelled && !r.consumed).length} suffix="条"
+            valueStyle={{ color: '#1677ff', fontSize: 22 }} />
+          <Statistic title="已消课" value={bookingRecords.filter((r) => !r.cancelled && r.consumed).length} suffix="条"
+            valueStyle={{ color: '#fa8c16', fontSize: 22 }} />
+          <Statistic title="已取消" value={bookingRecords.filter((r) => r.cancelled).length} suffix="条"
+            valueStyle={{ color: '#999', fontSize: 22 }} />
+        </div>
+        {groupedBookings().length === 0 && <Empty description="暂无预约记录" />}
+        {groupedBookings().map((group) => (
+          <div key={group.key} style={{ marginBottom: 20 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8,
+              borderLeft: `3px solid ${group.color === 'default' ? '#d9d9d9' : group.color === 'blue' ? '#1677ff' : group.color === 'green' ? '#52c41a' : '#13c2c2'}`,
+              paddingLeft: 8 }}>
+              <Typography.Text strong style={{ fontSize: 15 }}>{group.title}</Typography.Text>
+              <Tag>{group.items.length} 条</Tag>
+            </div>
+            <List dataSource={group.items} renderItem={(item) => {
+              const start = String(item.start_time || '');
+              const end = String(item.end_time || '');
+              const minutes = dayjs(end).diff(dayjs(start), 'minute');
+              return (
+                <Card size="small" style={{ marginBottom: 8, background: group.key === 'today' ? '#f0f7ff' : undefined }}
+                  bodyStyle={{ padding: 12 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+                    <div style={{ flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                        <Typography.Text strong style={{ fontSize: 16, color: item.cancelled ? '#999' : '#1677ff' }}>
+                          {start.slice(11)} - {end.slice(11)}
+                        </Typography.Text>
+                        <Typography.Text strong>{item.member_name || '—'}</Typography.Text>
+                        <Tag color={item.cancelled ? 'default' : group.color}>{item.status_text}</Tag>
+                      </div>
+                      <div style={{ color: '#666', marginTop: 4, fontSize: 12 }}>
+                        {start.slice(0, 10)}　时长 {minutes} 分钟
+                        {item.remark ? `　备注：${item.remark}` : ''}
+                      </div>
+                    </div>
+                    {!item.cancelled && !item.consumed && hasPermission('fitness.booking.cancel') && (
+                      <Popconfirm title={`确认取消 ${item.member_name} 的 ${start} 至 ${end} 预约？取消后该时间段可被再次预约`}
+                        onConfirm={() => handleBookingCancel(item.id)}>
+                        <Button size="small" danger>取消预约</Button>
+                      </Popconfirm>
+                    )}
+                  </div>
+                </Card>
+              );
+            }} />
+          </div>
+        ))}
       </Drawer>
     </div>
   );

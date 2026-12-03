@@ -28,9 +28,8 @@ class FitnessMemberController extends BaseController
         $deleted = (int) $this->input('deleted', 0);
 
         $query = Db::name('fitness_member')->alias('m')
-            ->field('m.*, s.name AS store_name, c.name AS coach_name, e.name AS enterprise_name')
+            ->field('m.*, s.name AS store_name, e.name AS enterprise_name')
             ->join('fitness_store s', 'm.store_id = s.id', 'LEFT')
-            ->join('fitness_coach c', 'm.coach_id = c.id', 'LEFT')
             ->join('fitness_enterprise e', 'm.enterprise_id = e.id', 'LEFT');
         if ($deleted === 1) {
             $query->whereNotNull('m.delete_time');
@@ -44,13 +43,15 @@ class FitnessMemberController extends BaseController
             $query->where('m.store_id', $storeId);
         }
         if ($coachId > 0) {
-            $query->where('m.coach_id', $coachId);
+            $memberIds = Db::name('fitness_member_coach')->where('coach_id', $coachId)->column('member_id');
+            $query->whereIn('m.id', $memberIds ?: [0]);
         }
 
         $total = (int) (clone $query)->count();
         $list  = $query->order('m.id', 'desc')->page($page, $limit)->select()->toArray();
 
         $this->attachMaxCardEndDate($list);
+        $this->attachCoaches($list);
 
         return $this->success([
             'list' => $list, 'total' => $total, 'page' => $page, 'pageSize' => $limit,
@@ -66,7 +67,9 @@ class FitnessMemberController extends BaseController
         if (!$row) {
             return $this->fail('会员不存在或已禁用', 404);
         }
-        return $this->success($row);
+        $list = [$row];
+        $this->attachCoaches($list);
+        return $this->success($list[0]);
     }
 
     /** 新增会员（同时创建 zsk_user 账号） */
@@ -179,11 +182,9 @@ class FitnessMemberController extends BaseController
             return $this->fail('会员不存在或已禁用', 404);
         }
 
-        $res = FitnessService::createConsume(
+        $res = FitnessService::createConsumeByBooking(
             $id,
-            (int) $member['store_id'],
-            trim((string) ($data['consume_date'] ?? '')),
-            (int) ($data['lessons'] ?? 0),
+            (int) ($data['booking_id'] ?? 0),
             trim((string) ($data['remark'] ?? ''))
         );
         if (!$res['ok']) {
@@ -200,9 +201,21 @@ class FitnessMemberController extends BaseController
 
         [$page, $limit] = $this->pageInfo();
         $id = (int) ($id ?: $this->request->param('id'));
-        $query = Db::name('fitness_lesson_consume')->where('member_id', $id);
+        $query = Db::name('fitness_lesson_consume')->alias('lc')
+            ->field('lc.*, b.start_time, b.end_time, c.name AS coach_name')
+            ->join('fitness_booking b', 'lc.booking_id = b.id', 'LEFT')
+            ->join('fitness_coach c', 'b.coach_id = c.id', 'LEFT')
+            ->where('lc.member_id', $id);
         $total = (int) (clone $query)->count();
-        $list  = $query->order('id', 'desc')->page($page, $limit)->select()->toArray();
+        $list  = $query->order('b.start_time', 'desc')->order('lc.id', 'desc')->page($page, $limit)->select()->toArray();
+        foreach ($list as &$row) {
+            foreach (['start_time', 'end_time', 'consume_date'] as $field) {
+                if (!empty($row[$field])) {
+                    $row[$field] = substr((string) $row[$field], 0, 16);
+                }
+            }
+        }
+        unset($row);
         return $this->success([
             'list' => $list, 'total' => $total, 'page' => $page, 'pageSize' => $limit,
         ]);
@@ -291,7 +304,7 @@ class FitnessMemberController extends BaseController
         }
 
         $reasons = [];
-        if ((int) $row['coach_id'] > 0) {
+        if (FitnessService::coachIdsOfMember($id)) {
             $reasons[] = '已绑定教练';
         }
         if ((int) $row['lesson_balance'] > 0) {
@@ -350,17 +363,23 @@ class FitnessMemberController extends BaseController
 
         $id = (int) ($id ?: $this->request->param('id'));
         $rows = Db::name('fitness_lesson_consume')->alias('c')
-            ->field('c.*, s.name AS store_name')
+            ->field('c.*, s.name AS store_name, b.start_time, b.end_time, co.name AS coach_name')
             ->join('fitness_store s', 'c.store_id = s.id', 'LEFT')
+            ->join('fitness_booking b', 'c.booking_id = b.id', 'LEFT')
+            ->join('fitness_coach co', 'b.coach_id = co.id', 'LEFT')
             ->where('c.member_id', $id)
-            ->order('c.id', 'desc')
+            ->order('b.start_time', 'desc')->order('c.id', 'desc')
             ->select()->toArray();
 
         $data = [];
         foreach ($rows as $row) {
+            $start = !empty($row['start_time']) ? substr((string) $row['start_time'], 0, 16) : '';
+            $end   = !empty($row['end_time']) ? substr((string) $row['end_time'], 0, 16) : '';
+            $period = $start ? ($start . ' 至 ' . $end) : ($row['consume_date'] ?? '');
             $data[] = [
                 $row['id'],
-                $row['consume_date'] ?? '',
+                $period,
+                $row['coach_name'] ?? '',
                 $row['store_name'] ?? '',
                 $row['lessons'] ?? 0,
                 $row['remark'] ?? '',
@@ -370,7 +389,7 @@ class FitnessMemberController extends BaseController
 
         return $this->success(FitnessExportService::payload(
             '消课记录_' . $id . '_' . date('Ymd_His') . '.csv',
-            ['记录ID', '消课日期', '门店', '课时(次)', '备注', '录入时间'],
+            ['记录ID', '消课时间', '教练', '门店', '课时(次)', '备注', '录入时间'],
             $data
         ));
     }
@@ -420,9 +439,8 @@ class FitnessMemberController extends BaseController
         $deleted = (int) $this->input('deleted', 0);
 
         $query = Db::name('fitness_member')->alias('m')
-            ->field('m.*, s.name AS store_name, c.name AS coach_name, e.name AS enterprise_name')
+            ->field('m.*, s.name AS store_name, e.name AS enterprise_name')
             ->join('fitness_store s', 'm.store_id = s.id', 'LEFT')
-            ->join('fitness_coach c', 'm.coach_id = c.id', 'LEFT')
             ->join('fitness_enterprise e', 'm.enterprise_id = e.id', 'LEFT');
         if ($deleted === 1) {
             $query->whereNotNull('m.delete_time');
@@ -436,11 +454,13 @@ class FitnessMemberController extends BaseController
             $query->where('m.store_id', $storeId);
         }
         if ($coachId > 0) {
-            $query->where('m.coach_id', $coachId);
+            $memberIds = Db::name('fitness_member_coach')->where('coach_id', $coachId)->column('member_id');
+            $query->whereIn('m.id', $memberIds ?: [0]);
         }
 
         $rows = $query->order('m.id', 'desc')->select()->toArray();
         $this->attachMaxCardEndDate($rows);
+        $this->attachCoaches($rows);
 
         $data = [];
         foreach ($rows as $row) {
@@ -449,7 +469,7 @@ class FitnessMemberController extends BaseController
                 $row['name'] ?? '',
                 $row['mobile'] ?? '',
                 $row['store_name'] ?? '',
-                $row['coach_name'] ?? '',
+                $row['coach_names'] ?? '',
                 $row['enterprise_name'] ?? '',
                 $row['lesson_balance'] ?? 0,
                 $row['max_card_end_date'] ?? '',
@@ -495,6 +515,18 @@ class FitnessMemberController extends BaseController
         }
         foreach ($list as &$member) {
             $member['max_card_end_date'] = $endMap[(int) $member['id']] ?? null;
+        }
+        unset($member);
+    }
+
+    /** 为会员列表补充绑定的全部教练（多对多） */
+    private function attachCoaches(array &$list): void
+    {
+        $map = FitnessService::coachesOfMembers(array_column($list, 'id'));
+        foreach ($list as &$member) {
+            $info = $map[(int) $member['id']] ?? ['ids' => [], 'names' => []];
+            $member['coach_ids']   = $info['ids'];
+            $member['coach_names'] = implode('、', array_filter($info['names']));
         }
         unset($member);
     }

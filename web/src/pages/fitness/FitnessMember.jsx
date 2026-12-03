@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  Button, Card, DatePicker, Form, Input, InputNumber, Modal, Popconfirm, Select,
-  Space, Table, Tag, Typography, message, Drawer, List,
+  Button, Card, DatePicker, Divider, Form, Input, InputNumber, Modal, Popconfirm, Select,
+  Space, Table, Tag, TimePicker, Typography, message, Drawer, List,
 } from 'antd';
 import { EditOutlined, PlusOutlined, SearchOutlined, UndoOutlined, ExportOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
-  fitnessMemberApi, fitnessStoreApi, fitnessEnterpriseApi, fitnessCoachApi,
+  fitnessMemberApi, fitnessStoreApi, fitnessEnterpriseApi, fitnessCoachApi, fitnessBookingApi,
 } from '../../api';
 import { useAuth } from '../../store/AuthContext';
 import { CoverUpload } from '../../components/UploadFile';
@@ -36,10 +36,21 @@ export default function FitnessMember() {
 
   const [activeMember, setActiveMember] = useState(null);
   const [consumeOpen, setConsumeOpen] = useState(false);
+  const [consumeBookings, setConsumeBookings] = useState([]);
   const [cardOpen, setCardOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerType, setDrawerType] = useState('consume'); // consume | card
   const [records, setRecords] = useState([]);
+
+  const [bookingOpen, setBookingOpen] = useState(false);
+  const [bookingDate, setBookingDate] = useState(dayjs());
+  const [bookingRange, setBookingRange] = useState([dayjs(), dayjs().add(1, 'hour')]);
+  const [bookedRanges, setBookedRanges] = useState([]);
+  const [bookingCoachId, setBookingCoachId] = useState(0);
+  const [bookingCoachOptions, setBookingCoachOptions] = useState([]);
+  const [bookingCoachName, setBookingCoachName] = useState('');
+  const [bookingRecords, setBookingRecords] = useState([]);
+  const [bookingSubmitting, setBookingSubmitting] = useState(false);
 
   const fetchList = useCallback(async () => {
     setLoading(true);
@@ -124,18 +135,20 @@ export default function FitnessMember() {
     message.success(`已导出 ${res.data?.count ?? 0} 条记录`);
   };
 
-  const openConsume = (record) => {
+  const openConsume = async (record) => {
     setActiveMember(record);
     consumeForm.resetFields();
-    consumeForm.setFieldsValue({ consume_date: dayjs(), lessons: 1 });
+    consumeForm.setFieldsValue({ consume_time: dayjs().format(fmt) });
+    const res = await fitnessBookingApi.listByMember(record.id, { limit: 200 });
+    const options = (res.data?.list || []).filter((item) => !item.cancelled && !item.consumed);
+    setConsumeBookings(options);
     setConsumeOpen(true);
   };
 
   const handleConsume = async () => {
     const values = await consumeForm.validateFields();
     const res = await fitnessMemberApi.consume(activeMember.id, {
-      consume_date: values.consume_date.format(fmt),
-      lessons: values.lessons,
+      booking_id: values.booking_id,
       remark: values.remark,
     });
     message.success(res.msg || '消课成功');
@@ -183,6 +196,91 @@ export default function FitnessMember() {
     message.success(res.msg || '已撤销');
     openRecords(activeMember, 'consume');
     fetchList();
+  };
+
+  const loadBooking = async (date, member = activeMember, coachId = bookingCoachId) => {
+    if (!member || !coachId) {
+      setBookedRanges([]);
+      setBookingRecords([]);
+      return;
+    }
+    const [timeRes, recordRes] = await Promise.all([
+      fitnessBookingApi.times({ coach_id: coachId, date }),
+      fitnessBookingApi.listByMember(member.id, { limit: 200 }),
+    ]);
+    setBookedRanges(timeRes.data?.booked_ranges || []);
+    setBookingCoachName(timeRes.data?.coach_name || '');
+    setBookingRecords(recordRes.data?.list || []);
+  };
+
+  const openBooking = (record) => {
+    setActiveMember(record);
+    const ids = (record.coach_ids || []).map(Number);
+    if (!ids.length && Number(record.coach_id) > 0) ids.push(Number(record.coach_id));
+    const names = String(record.coach_names || '').split('、').filter(Boolean);
+    setBookingCoachOptions(ids.map((id, i) => ({ value: id, label: names[i] || `教练 ${id}` })));
+    const firstCoach = ids[0] || 0;
+    setBookingCoachId(firstCoach);
+    const today = dayjs();
+    setBookingDate(today);
+    setBookingRange([today, today.add(1, 'hour')]);
+    setBookingOpen(true);
+    loadBooking(today.format('YYYY-MM-DD'), record, firstCoach);
+  };
+
+  const handleBookingCreate = async () => {
+    if (!activeMember || !bookingCoachId || !bookingDate || !bookingRange || bookingRange.length !== 2) return;
+    const dateStr = bookingDate.format('YYYY-MM-DD');
+    const start = `${dateStr} ${bookingRange[0].format('HH:mm')}`;
+    const end = `${dateStr} ${bookingRange[1].format('HH:mm')}`;
+    if (bookingRange[1].isBefore(bookingRange[0]) || start === end) {
+      message.warning('结束时间必须晚于开始时间');
+      return;
+    }
+    setBookingSubmitting(true);
+    try {
+      const res = await fitnessBookingApi.create({
+        member_id: activeMember.id,
+        coach_id: bookingCoachId,
+        start_time: start,
+        end_time: end,
+      });
+      message.success(res.msg || '预约成功');
+      await loadBooking(dateStr, activeMember, bookingCoachId);
+    } finally { setBookingSubmitting(false); }
+  };
+
+  const disabledRangeTime = () => {
+    const now = dayjs();
+    const dateStr = bookingDate?.format('YYYY-MM-DD');
+    const disabledHours = () => {
+      const hours = [];
+      if (bookingDate?.isSame(now, 'day')) {
+        for (let h = 0; h < now.hour(); h++) hours.push(h);
+      }
+      return hours;
+    };
+    const disabledMinutes = (hour) => {
+      const minutes = new Set();
+      if (bookingDate?.isSame(now, 'day') && hour === now.hour()) {
+        for (let m = 0; m <= now.minute(); m++) minutes.add(m);
+      }
+      bookedRanges.forEach((r) => {
+        if (r.start?.slice(0, 10) !== dateStr || r.end?.slice(0, 10) !== dateStr) return;
+        const sh = Number(r.start.slice(11, 13));
+        const sm = Number(r.start.slice(14, 16));
+        const eh = Number(r.end.slice(11, 13));
+        const em = Number(r.end.slice(14, 16));
+        for (let h = sh; h <= eh; h++) {
+          if (h !== hour) continue;
+          const from = h === sh ? sm : 0;
+          const to = h === eh ? em : 59;
+          for (let m = from; m <= to; m++) minutes.add(m);
+        }
+      });
+      return [...minutes];
+    };
+    return { disabledHours, disabledMinutes };
   };
 
   return (
@@ -235,7 +333,7 @@ export default function FitnessMember() {
             { title: '手机号', dataIndex: 'mobile', width: 130 },
             { title: '出生日期', dataIndex: 'birth_date', width: 120 },
             { title: '门店', dataIndex: 'store_name', width: 120 },
-            { title: '教练', dataIndex: 'coach_name', width: 100, render: (v) => v || <span style={{ color: '#999' }}>未绑定</span> },
+            { title: '教练', dataIndex: 'coach_names', width: 140, render: (v) => v || <span style={{ color: '#999' }}>未绑定</span> },
             { title: '企业', dataIndex: 'enterprise_name', width: 120, render: (v) => v || <span style={{ color: '#999' }}>未绑定</span> },
             {
               title: '课时余额', dataIndex: 'lesson_balance', width: 100, align: 'right',
@@ -274,6 +372,9 @@ export default function FitnessMember() {
                         <Button type="link" size="small" onClick={() => openCard(record)}>会员卡</Button>
                         <Button type="link" size="small" onClick={() => openRecords(record, 'card')}>办卡记录</Button>
                       </>}
+                      {hasPermission('fitness.booking.list') && ((record.coach_ids || []).length > 0 || Number(record.coach_id) > 0) && (
+                        <Button type="link" size="small" onClick={() => openBooking(record)}>预约课程</Button>
+                      )}
                       {hasPermission('fitness.member.delete') && (
                         <Popconfirm title="确认禁用该会员？绑定教练或课时未上完时将被拒绝，同时停用其前台账号" onConfirm={() => handleDelete(record.id)}>
                           <Button type="link" size="small" danger>禁用</Button>
@@ -313,12 +414,16 @@ export default function FitnessMember() {
       <Modal title={`消课 - ${activeMember?.name || ''}`} open={consumeOpen} onCancel={() => setConsumeOpen(false)}
         onOk={handleConsume} okText="确认消课" cancelText="取消" width={480} destroyOnClose>
         <Form form={consumeForm} layout="vertical" preserve={false}>
-          <Form.Item name="consume_date" label="选择日期时间" rules={[{ required: true, message: '请选择日期时间' }]}>
-            <DatePicker showTime format={fmt} style={{ width: '100%' }} />
+          <Form.Item name="consume_time" label="消课时间">
+            <Input disabled style={{ width: '100%' }} />
           </Form.Item>
-          <Form.Item name="lessons" label="消课次数" rules={[{ required: true, message: '请输入消课次数' }]}
-            extra={`当前余额 ${activeMember?.lesson_balance ?? 0} 次`}>
-            <InputNumber min={1} precision={0} style={{ width: '100%' }} addonAfter="次" />
+          <Form.Item name="booking_id" label="预约记录" rules={[{ required: true, message: '请选择预约记录' }]}
+            extra={consumeBookings.length === 0 ? '该会员暂无可消课的预约记录' : undefined}>
+            <Select placeholder="请选择预约记录" showSearch optionFilterProp="label" disabled={consumeBookings.length === 0}
+              options={consumeBookings.map((item) => ({
+                value: item.id,
+                label: `${item.start_time} 至 ${item.end_time} · ${item.coach_name || '未知教练'}`,
+              }))} />
           </Form.Item>
           <Form.Item name="remark" label="备注"><Input placeholder="选填" /></Form.Item>
         </Form>
@@ -372,15 +477,53 @@ export default function FitnessMember() {
             ]}>
               <List.Item.Meta
                 title={drawerType === 'consume'
-                  ? <span>{item.consume_date} · 消耗 {item.lessons} 次</span>
+                  ? <span>{item.start_time && item.end_time ? `${item.start_time} 至 ${item.end_time}` : item.consume_date} · 消耗 {item.lessons} 次</span>
                   : <span>¥{Number(item.amount).toFixed(2)} · 有效期 {item.start_date} 至 {item.end_date}</span>}
                 description={drawerType === 'consume'
-                  ? `录入：${item.create_time}${item.remark ? '　备注：' + item.remark : ''}`
+                  ? `${item.coach_name ? `教练：${item.coach_name}　` : ''}${item.booking_id ? '来源：预约课程　' : ''}录入：${item.create_time || '—'}${item.remark ? '　备注：' + item.remark : ''}`
                   : `门店：${item.store_name || '未知门店'}　办卡日期：${item.card_date}　录入：${item.create_time}`}
               />
             </List.Item>
           )}
         />
+      </Drawer>
+
+      {/* 预约课程抽屉：会员选具体年月日时分预约绑定教练 */}
+      <Drawer title={`预约课程 - ${activeMember?.name || ''}`} open={bookingOpen}
+        onClose={() => setBookingOpen(false)} width={720}
+        extra={<Tag color="blue">绑定教练：{bookingCoachName || '—'}</Tag>}>
+        <Typography.Text strong>选择预约日期与时间段（同一天内）</Typography.Text>
+        <div style={{ marginTop: 8, display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+          <Select placeholder="请选择教练" style={{ width: 180 }} value={bookingCoachId || undefined}
+            options={bookingCoachOptions} disabled={bookingCoachOptions.length === 0}
+            onChange={(v) => { setBookingCoachId(v); if (bookingDate) loadBooking(bookingDate.format('YYYY-MM-DD'), activeMember, v); }} />
+          <DatePicker format="YYYY-MM-DD" placeholder="预约日期" value={bookingDate}
+            onChange={(d) => { setBookingDate(d); if (d) loadBooking(d.format('YYYY-MM-DD'), activeMember, bookingCoachId); }}
+            disabledDate={(d) => d && d.isBefore(dayjs(), 'day')} style={{ width: 160 }} />
+          <TimePicker.RangePicker format="HH:mm" minuteStep={1}
+            placeholder={['开始时间', '结束时间']} value={bookingRange}
+            onChange={(v) => setBookingRange(v)} disabledTime={disabledRangeTime} />
+          <Button type="primary" onClick={handleBookingCreate} loading={bookingSubmitting}
+            disabled={!bookingCoachId || !bookingDate || !bookingRange || bookingRange.length !== 2}>确认预约</Button>
+        </div>
+        {bookedRanges.length > 0 && (
+          <div style={{ marginTop: 12 }}>
+            <Typography.Text type="secondary">该日已被约（不能重叠）：</Typography.Text>
+            <Space wrap size={4} style={{ marginTop: 6 }}>
+              {bookedRanges.map((r, i) => <Tag key={i}>{r.start.slice(11)} - {r.end.slice(11)}</Tag>)}
+            </Space>
+          </div>
+        )}
+        <Divider orientation="left" plain>预约记录</Divider>
+        <List dataSource={bookingRecords} locale={{ emptyText: '暂无预约记录' }}
+          renderItem={(item) => (
+            <List.Item>
+              <List.Item.Meta
+                title={<span>{item.start_time} 至 {item.end_time} · {item.coach_name || '—'} <Tag color={item.cancelled ? 'default' : item.consumed ? 'orange' : 'green'}>{item.status_text}</Tag></span>}
+                description={`预约时间：${item.create_time || '—'}${item.cancelled ? `　取消时间：${item.delete_time}` : ''}${item.remark ? `　备注：${item.remark}` : ''}`}
+              />
+            </List.Item>
+          )} />
       </Drawer>
     </div>
   );

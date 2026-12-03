@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS `zsk_fitness_member` (
   `bio`           varchar(1000) NOT NULL DEFAULT '' COMMENT '个人介绍',
   `store_id`      int(10) unsigned NOT NULL DEFAULT 0 COMMENT '绑定门店ID',
   `enterprise_id` int(10) unsigned NOT NULL DEFAULT 0 COMMENT '绑定企业ID，0为未绑定',
-  `coach_id`      int(10) unsigned NOT NULL DEFAULT 0 COMMENT '绑定教练ID，0为未绑定',
+  `coach_id`      int(10) unsigned NOT NULL DEFAULT 0 COMMENT '旧版主教练ID（兼容字段，多教练关系以关联表为准）',
   `lesson_balance` int(10) NOT NULL DEFAULT 0 COMMENT '课时余额（按次数计，可为负仅由冲销产生）',
   `create_time`   datetime DEFAULT NULL,
   `update_time`   datetime DEFAULT NULL,
@@ -72,6 +72,18 @@ CREATE TABLE IF NOT EXISTS `zsk_fitness_member` (
   KEY `idx_name` (`name`),
   KEY `idx_delete` (`delete_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='全民健身-会员（学员）表';
+
+-- ---------------- 教练-学员关联表（多对多） ----------------
+CREATE TABLE IF NOT EXISTS `zsk_fitness_member_coach` (
+  `id`          int(10) unsigned NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `member_id`   int(10) unsigned NOT NULL DEFAULT 0 COMMENT '会员（学员）ID',
+  `coach_id`    int(10) unsigned NOT NULL DEFAULT 0 COMMENT '教练ID',
+  `create_time` datetime DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_member_coach` (`member_id`, `coach_id`),
+  KEY `idx_coach` (`coach_id`),
+  KEY `idx_member` (`member_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='全民健身-教练学员关联（一个学员可绑定多个教练）';
 
 -- ---------------- 企业表 ----------------
 CREATE TABLE IF NOT EXISTS `zsk_fitness_enterprise` (
@@ -129,12 +141,14 @@ CREATE TABLE IF NOT EXISTS `zsk_fitness_performance` (
 CREATE TABLE IF NOT EXISTS `zsk_fitness_lesson_consume` (
   `id`           int(10) unsigned NOT NULL AUTO_INCREMENT COMMENT '主键',
   `member_id`    int(10) unsigned NOT NULL DEFAULT 0 COMMENT '会员ID',
+  `booking_id`   int(10) unsigned DEFAULT NULL COMMENT '关联预约ID，NULL=旧手工消课记录',
   `store_id`     int(10) unsigned NOT NULL DEFAULT 0 COMMENT '消课时会员绑定门店ID（已上课时归属快照）',
   `consume_date` datetime DEFAULT NULL COMMENT '上课日期时间（精确到秒）',
   `lessons`      int(10) NOT NULL DEFAULT 0 COMMENT '本次消耗课时次数',
   `remark`       varchar(255) NOT NULL DEFAULT '' COMMENT '备注',
   `create_time`  datetime DEFAULT NULL,
   PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_booking` (`booking_id`),
   KEY `idx_member` (`member_id`),
   KEY `idx_store` (`store_id`),
   KEY `idx_date` (`consume_date`)

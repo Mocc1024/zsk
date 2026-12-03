@@ -241,6 +241,16 @@ export const fitnessMemberApi = {
   exportList: (params) => request.get('/fitness/member/export', { params }),
 };
 
+/** 全民健身 - 预约课程 */
+export const fitnessBookingApi = {
+  times: (params) => request.get('/fitness/booking/times', { params }),
+  create: (data) => request.post('/fitness/booking/create', data),
+  listByMember: (memberId, params) => request.get('/fitness/booking/list-by-member', { params: { member_id: memberId, ...params } }),
+  listByCoach: (coachId, params) => request.get('/fitness/booking/list-by-coach', { params: { coach_id: coachId, ...params } }),
+  cancel: (id) => request.post('/fitness/booking/cancel', { id }),
+  exportList: (coachId) => request.get('/fitness/booking/export', { params: { coach_id: coachId } }),
+};
+
 /** 全民健身 - 企业管理 */
 export const fitnessEnterpriseApi = {
   list: (params) => request.get('/fitness/enterprise', { params }),

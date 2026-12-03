@@ -214,6 +214,14 @@ Route::group('api', function () {
         Route::post('fitness/member/:id/card', '\app\controller\FitnessMemberController@cardCreate');
         Route::post('fitness/member/card/reverse', '\app\controller\FitnessMemberController@cardReverse');
 
+        // 预约课程（会员按绑定教练约课 / 教练查看与取消）
+        Route::get('fitness/booking/times', '\app\controller\FitnessBookingController@times');
+        Route::get('fitness/booking/list-by-member', '\app\controller\FitnessBookingController@listByMember');
+        Route::get('fitness/booking/list-by-coach', '\app\controller\FitnessBookingController@listByCoach');
+        Route::post('fitness/booking/create', '\app\controller\FitnessBookingController@create');
+        Route::post('fitness/booking/cancel', '\app\controller\FitnessBookingController@cancel');
+        Route::get('fitness/booking/export', '\app\controller\FitnessBookingController@export');
+
         // 企业管理
         Route::get('fitness/enterprise/options', '\app\controller\FitnessEnterpriseController@options');
         Route::get('fitness/enterprise', '\app\controller\FitnessEnterpriseController@index');

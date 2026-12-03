@@ -291,12 +291,7 @@ class FitnessService
         $perfDate = (string) $data['perf_date'];
         $storeId  = (int) $data['store_id'];
 
-        $bound = Db::name('fitness_member')
-            ->where('id', $memberId)
-            ->where('coach_id', $coachId)
-            ->whereNull('delete_time')
-            ->find();
-        if (!$bound) {
+        if (!self::isMemberBoundToCoach($memberId, $coachId)) {
             return ['ok' => false, 'msg' => '该学员不是此教练名下绑定的学员', 'id' => 0];
         }
         if ($lessons <= 0) {
@@ -463,6 +458,46 @@ class FitnessService
     }
 
     /**
+     * 按预约记录消课：消课时间取当前时间，固定扣 1 次，同一预约只能消课一次（事务）
+     */
+    public static function createConsumeByBooking(int $memberId, int $bookingId, string $remark): array
+    {
+        $member = Db::name('fitness_member')->where('id', $memberId)->whereNull('delete_time')->find();
+        if (!$member) {
+            return ['ok' => false, 'msg' => '会员不存在或已删除'];
+        }
+        $booking = Db::name('fitness_booking')->where('id', $bookingId)->whereNull('delete_time')->find();
+        if (!$booking || (int) $booking['member_id'] !== $memberId) {
+            return ['ok' => false, 'msg' => '所选预约记录不存在或不属于该会员'];
+        }
+        if (Db::name('fitness_lesson_consume')->where('booking_id', $bookingId)->find()) {
+            return ['ok' => false, 'msg' => '该预约已消课，请勿重复操作'];
+        }
+        if ((int) $member['lesson_balance'] < 1) {
+            return ['ok' => false, 'msg' => '课时余额不足，当前剩余 ' . $member['lesson_balance'] . ' 次'];
+        }
+
+        Db::startTrans();
+        try {
+            Db::name('fitness_lesson_consume')->insert([
+                'member_id'    => $memberId,
+                'booking_id'   => $bookingId,
+                'store_id'     => (int) $member['store_id'],
+                'consume_date' => date('Y-m-d H:i:s'),
+                'lessons'      => 1,
+                'remark'       => mb_substr(trim($remark), 0, 200),
+                'create_time'  => date('Y-m-d H:i:s'),
+            ]);
+            self::changeLessons($memberId, -1);
+            Db::commit();
+            return ['ok' => true, 'msg' => '消课成功，已扣减 1 次课时'];
+        } catch (\Throwable $e) {
+            Db::rollback();
+            return ['ok' => false, 'msg' => '消课失败，请稍后重试'];
+        }
+    }
+
+    /**
      * 删除消课记录并回滚课时（事务）
      */
     public static function deleteConsume(int $recordId): array
@@ -503,9 +538,10 @@ class FitnessService
      */
     public static function checkResign(int $coachId): array
     {
-        $students = (int) Db::name('fitness_member')
-            ->where('coach_id', $coachId)
-            ->whereNull('delete_time')
+        $students = (int) Db::name('fitness_member_coach')->alias('mc')
+            ->join('fitness_member m', 'mc.member_id = m.id', 'LEFT')
+            ->where('mc.coach_id', $coachId)
+            ->whereNull('m.delete_time')
             ->count();
         if ($students > 0) {
             return [
@@ -529,5 +565,65 @@ class FitnessService
             'coach'     => (int) Db::name('fitness_coach')->where('store_id', $storeId)->whereNull('delete_time')->count(),
             'enterprise' => (int) Db::name('fitness_enterprise')->where('store_id', $storeId)->whereNull('delete_time')->count(),
         ];
+    }
+
+    /** 学员绑定的教练ID列表（多对多关系表为准） */
+    public static function coachIdsOfMember(int $memberId): array
+    {
+        return array_map('intval', Db::name('fitness_member_coach')
+            ->where('member_id', $memberId)->order('id', 'asc')->column('coach_id'));
+    }
+
+    /** 学员是否已绑定指定教练 */
+    public static function isMemberBoundToCoach(int $memberId, int $coachId): bool
+    {
+        return (bool) Db::name('fitness_member_coach')
+            ->where('member_id', $memberId)->where('coach_id', $coachId)->find();
+    }
+
+    /**
+     * 批量取学员的教练ID与名称
+     *
+     * @return array<int,array{ids:int[],names:string[]}>
+     */
+    public static function coachesOfMembers(array $memberIds): array
+    {
+        $map = [];
+        if (!$memberIds) {
+            return $map;
+        }
+        $rows = Db::name('fitness_member_coach')->alias('mc')
+            ->join('fitness_coach c', 'mc.coach_id = c.id', 'LEFT')
+            ->whereIn('mc.member_id', $memberIds)
+            ->field('mc.member_id, mc.coach_id, c.name AS coach_name')
+            ->order('mc.id', 'asc')->select()->toArray();
+        foreach ($rows as $row) {
+            $mid = (int) $row['member_id'];
+            if (!isset($map[$mid])) {
+                $map[$mid] = ['ids' => [], 'names' => []];
+            }
+            $map[$mid]['ids'][]   = (int) $row['coach_id'];
+            $map[$mid]['names'][] = (string) ($row['coach_name'] ?? '');
+        }
+        return $map;
+    }
+
+    /** 重建某教练名下的学员绑定（调用方需自行开启事务） */
+    public static function replaceCoachMembers(int $coachId, array $memberIds): void
+    {
+        Db::name('fitness_member_coach')->where('coach_id', $coachId)->delete();
+        if (!$memberIds) {
+            return;
+        }
+        $now  = date('Y-m-d H:i:s');
+        $data = [];
+        foreach (array_unique($memberIds) as $memberId) {
+            $data[] = [
+                'member_id'  => (int) $memberId,
+                'coach_id'   => $coachId,
+                'create_time'=> $now,
+            ];
+        }
+        Db::name('fitness_member_coach')->insertAll($data);
     }
 }

@@ -256,3 +256,75 @@ body {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* 教练绑定学员弹窗：可拖拽右下角自由拉伸，内部穿梭框随尺寸自适应 */
+.resizable-bind-modal .ant-modal-content {
+  resize: both;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-width: 760px;
+  min-height: 680px;
+  max-width: calc(100vw - 48px);
+  max-height: calc(100vh - 48px);
+}
+
+.resizable-bind-modal .ant-modal-header,
+.resizable-bind-modal .ant-modal-footer {
+  flex: none;
+}
+
+.resizable-bind-modal .ant-modal-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.resizable-bind-modal .ant-modal-body > .ant-form {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.resizable-bind-modal .ant-modal-body .ant-form-item {
+  flex: 1;
+  min-height: 0;
+  margin-bottom: 0 !important;
+  display: flex;
+  flex-direction: column;
+}
+
+.resizable-bind-modal .ant-modal-body .ant-form-item-control {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.resizable-bind-modal .ant-modal-body .ant-form-item-control-input,
+.resizable-bind-modal .ant-modal-body .ant-form-item-control-input-content {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
+.resizable-bind-modal .ant-transfer {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  gap: 12px;
+}
+
+.resizable-bind-modal .ant-transfer-list {
+  flex: 1 1 0;
+  width: auto !important;
+  height: 580px !important;
+  min-width: 0;
+}
+
+.resizable-bind-modal .ant-transfer-list-body {
+  min-height: 0;
+  overflow: auto;
+}

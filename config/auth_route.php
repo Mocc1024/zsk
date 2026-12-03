@@ -175,6 +175,14 @@ return [
     ['POST', 'api/fitness/member/:id/card', 'fitness.member.card'],
     ['POST', 'api/fitness/member/card/reverse', 'fitness.member.card'],
 
+    // 预约课程
+    ['GET', 'api/fitness/booking/times', 'fitness.booking.list'],
+    ['GET', 'api/fitness/booking/list-by-member', 'fitness.booking.list'],
+    ['GET', 'api/fitness/booking/list-by-coach', 'fitness.booking.list'],
+    ['POST', 'api/fitness/booking/create', 'fitness.booking.create'],
+    ['POST', 'api/fitness/booking/cancel', 'fitness.booking.cancel'],
+    ['GET', 'api/fitness/booking/export', 'fitness.booking.list'],
+
     // 企业管理
     ['GET', 'api/fitness/enterprise/options', 'fitness.enterprise.list'],
     ['GET', 'api/fitness/enterprise', 'fitness.enterprise.list'],

@@ -47,23 +47,41 @@ class FitnessCoachController extends BaseController
         $lessonMap  = [];
         $consumeMap = [];
         if ($coachIds) {
-            $studentRows = Db::name('fitness_member')
-                ->whereIn('coach_id', $coachIds)->whereNull('delete_time')
-                ->field('coach_id, COUNT(*) AS student_count, SUM(lesson_balance) AS balance')
-                ->group('coach_id')
+            $studentRows = Db::name('fitness_member_coach')->alias('mc')
+                ->join('fitness_member m', 'mc.member_id = m.id', 'LEFT')
+                ->whereIn('mc.coach_id', $coachIds)->whereNull('m.delete_time')
+                ->field('mc.coach_id, COUNT(*) AS student_count')
+                ->group('mc.coach_id')
                 ->select()->toArray();
             foreach ($studentRows as $row) {
                 $lessonMap[(int) $row['coach_id']] = [
                     'student_count' => (int) $row['student_count'],
-                    'balance'       => (int) $row['balance'],
+                    'balance'       => 0,
                 ];
             }
 
+            // 剩余课时 = 该教练绩效记录涉及学员的当前课时余额合计（按学员去重）
+            $perfRows = Db::name('fitness_performance')->alias('p')
+                ->join('fitness_member m', 'p.member_id = m.id', 'LEFT')
+                ->whereIn('p.coach_id', $coachIds)
+                ->whereNull('m.delete_time')
+                ->field('p.coach_id, p.member_id, MAX(m.lesson_balance) AS lesson_balance')
+                ->group('p.coach_id, p.member_id')
+                ->select()->toArray();
+            foreach ($perfRows as $row) {
+                $cid = (int) $row['coach_id'];
+                if (!isset($lessonMap[$cid])) {
+                    $lessonMap[$cid] = ['student_count' => 0, 'balance' => 0];
+                }
+                $lessonMap[$cid]['balance'] += (int) $row['lesson_balance'];
+            }
+
             $consumeRows = Db::name('fitness_lesson_consume')->alias('c')
+                ->join('fitness_member_coach mc', 'c.member_id = mc.member_id')
                 ->join('fitness_member m', 'c.member_id = m.id')
-                ->whereIn('m.coach_id', $coachIds)->whereNull('m.delete_time')
-                ->field('m.coach_id, SUM(c.lessons) AS lessons_total')
-                ->group('m.coach_id')
+                ->whereIn('mc.coach_id', $coachIds)->whereNull('m.delete_time')
+                ->field('mc.coach_id, SUM(c.lessons) AS lessons_total')
+                ->group('mc.coach_id')
                 ->select()->toArray();
             foreach ($consumeRows as $row) {
                 $consumeMap[(int) $row['coach_id']] = (int) $row['lessons_total'];
@@ -222,7 +240,7 @@ class FitnessCoachController extends BaseController
         return $this->success(null, '绑定成功');
     }
 
-    /** 绑定学员（提交的学员改绑到本教练，一个学员只能有一个教练） */
+    /** 绑定学员（一个学员可同时绑定多个教练，允许选择已被其他教练绑定的学员） */
     public function bindStudents($id = 0)
     {
         $this->checkPermission('fitness.coach.bind-students');
@@ -236,29 +254,30 @@ class FitnessCoachController extends BaseController
         if (!Db::name('fitness_coach')->where('id', $id)->whereNull('delete_time')->find()) {
             return $this->fail('教练不存在或已删除', 404);
         }
-
-        // 已被其他教练绑定的学员不允许被这里再次绑定
         if ($memberIds) {
-            $conflicts = Db::name('fitness_member')
-                ->whereIn('id', $memberIds)
-                ->whereNull('delete_time')
-                ->where('coach_id', '>', 0)
-                ->where('coach_id', '<>', $id)
-                ->column('name');
-            if ($conflicts) {
-                return $this->fail('以下学员已绑定其他教练，无法绑定：' . implode('、', $conflicts));
+            $validIds = array_map('intval', Db::name('fitness_member')
+                ->whereIn('id', $memberIds)->whereNull('delete_time')->column('id'));
+            $invalid = array_diff($memberIds, $validIds);
+            if ($invalid) {
+                return $this->fail('以下学员不存在或已禁用：' . implode('、', $invalid));
             }
         }
 
         Db::startTrans();
         try {
-            // 先解除本教练现有绑定，再绑定本次提交的学员（支持取消勾选）
-            Db::name('fitness_member')->where('coach_id', $id)->whereNull('delete_time')
-                ->update(['coach_id' => 0, 'update_time' => date('Y-m-d H:i:s')]);
+            FitnessService::replaceCoachMembers($id, $memberIds);
+            $now = date('Y-m-d H:i:s');
             if ($memberIds) {
-                Db::name('fitness_member')->whereIn('id', $memberIds)->whereNull('delete_time')
-                    ->update(['coach_id' => $id, 'update_time' => date('Y-m-d H:i:s')]);
+                Db::name('fitness_member')->whereIn('id', $memberIds)->where('coach_id', 0)
+                    ->update(['coach_id' => $id, 'update_time' => $now]);
             }
+            // 兼容旧字段：取消本教练绑定且无其他绑定时清空主教练ID
+            $stillBound = Db::name('fitness_member_coach')->where('coach_id', $id)->column('member_id');
+            $clear = Db::name('fitness_member')->where('coach_id', $id)->whereNull('delete_time');
+            if ($stillBound) {
+                $clear->whereNotIn('id', $stillBound);
+            }
+            $clear->update(['coach_id' => 0, 'update_time' => $now]);
             Db::commit();
         } catch (\Throwable $e) {
             Db::rollback();
@@ -269,19 +288,26 @@ class FitnessCoachController extends BaseController
         return $this->success(null, '绑定成功');
     }
 
-    /** 可选学员列表（全部门店会员，标注当前所属教练） */
+    /** 可选学员列表（全部有效会员，标注已绑定的教练） */
     public function studentOptions()
     {
         $this->checkPermission('fitness.coach.bind-students');
         $keyword = trim((string) $this->input('keyword', ''));
         $query = Db::name('fitness_member')->alias('m')
-            ->leftJoin('fitness_coach c', 'm.coach_id = c.id')
             ->whereNull('m.delete_time')
-            ->field('m.id,m.name,m.mobile,m.coach_id,m.store_id,c.name AS coach_name');
+            ->field('m.id,m.name,m.mobile,m.store_id');
         if ($keyword !== '') {
             $query->where('m.name|m.mobile', 'like', '%' . $keyword . '%');
         }
-        return $this->success($query->order('m.id', 'desc')->limit(200)->select()->toArray());
+        $list = $query->order('m.id', 'desc')->limit(200)->select()->toArray();
+        $coachMap = FitnessService::coachesOfMembers(array_column($list, 'id'));
+        foreach ($list as &$row) {
+            $info = $coachMap[(int) $row['id']] ?? ['ids' => [], 'names' => []];
+            $row['coach_ids']   = $info['ids'];
+            $row['coach_names'] = $info['names'];
+        }
+        unset($row);
+        return $this->success($list);
     }
 
     /** 本教练名下已绑定的学员（绩效弹框专用） */
@@ -289,9 +315,10 @@ class FitnessCoachController extends BaseController
     {
         $this->checkPermission('fitness.coach.performance');
         $id = (int) ($id ?: $this->request->param('id'));
-        $list = Db::name('fitness_member')
-            ->where('coach_id', $id)->whereNull('delete_time')
-            ->field('id,name,mobile,store_id')->order('id', 'desc')->select()->toArray();
+        $list = Db::name('fitness_member_coach')->alias('mc')
+            ->join('fitness_member m', 'mc.member_id = m.id')
+            ->where('mc.coach_id', $id)->whereNull('m.delete_time')
+            ->field('m.id,m.name,m.mobile,m.store_id')->order('m.id', 'desc')->select()->toArray();
         return $this->success($list);
     }
 
@@ -384,6 +411,7 @@ class FitnessCoachController extends BaseController
                 'leave_time'  => date('Y-m-d H:i:s'),
                 'update_time' => date('Y-m-d H:i:s'),
             ]);
+            Db::name('fitness_member_coach')->where('coach_id', $id)->delete();
             Db::name('fitness_member')->where('coach_id', $id)->whereNull('delete_time')
                 ->update(['coach_id' => 0, 'update_time' => date('Y-m-d H:i:s')]);
             FitnessService::disableFrontUser((int) $coach['user_id']);
@@ -456,9 +484,14 @@ class FitnessCoachController extends BaseController
         $coachIds = array_column($rows, 'id');
         $studentCounts = [];
         if ($coachIds) {
-            $studentCounts = Db::name('fitness_member')
-                ->whereIn('coach_id', $coachIds)->whereNull('delete_time')
-                ->group('coach_id')->column('COUNT(*)', 'coach_id');
+            $countRows = Db::name('fitness_member_coach')->alias('mc')
+                ->join('fitness_member m', 'mc.member_id = m.id', 'LEFT')
+                ->whereIn('mc.coach_id', $coachIds)->whereNull('m.delete_time')
+                ->field('mc.coach_id, COUNT(*) AS cnt')
+                ->group('mc.coach_id')->select()->toArray();
+            foreach ($countRows as $row) {
+                $studentCounts[(int) $row['coach_id']] = (int) $row['cnt'];
+            }
         }
 
         $data = [];
