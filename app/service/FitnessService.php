@@ -290,6 +290,10 @@ class FitnessService
         $amount   = (float) $data['amount'];
         $perfDate = (string) $data['perf_date'];
         $storeId  = (int) $data['store_id'];
+        $course   = FitnessCourseService::snapshot((int) ($data['course_id'] ?? 0), $storeId);
+        if (!$course) {
+            return ['ok' => false, 'msg' => '请选择该教练绑定门店的课程类型', 'id' => 0];
+        }
 
         if (!self::isMemberBoundToCoach($memberId, $coachId)) {
             return ['ok' => false, 'msg' => '该学员不是此教练名下绑定的学员', 'id' => 0];
@@ -310,6 +314,8 @@ class FitnessService
                 'coach_id'    => $coachId,
                 'member_id'   => $memberId,
                 'store_id'    => $storeId,
+                'course_id'   => $course['course_id'],
+                'course_name' => $course['course_name'],
                 'perf_date'   => $perfDate,
                 'amount'      => $amount,
                 'lessons'     => $lessons,
@@ -381,6 +387,14 @@ class FitnessService
         $lessons = 0;
         $memberId = (int) $row['member_id'];
         if ($table === self::TABLE_PERF) {
+            // 按绩效唯一ID判断：已有未取消预约或消课记录的绩效不允许冲销
+            if (Db::name('fitness_booking')->where('performance_id', $recordId)->whereNull('delete_time')->find()) {
+                return ['ok' => false, 'msg' => '该绩效已有预约课程，不能冲销'];
+            }
+            if (Db::name('fitness_lesson_consume')->where('performance_id', $recordId)->find()) {
+                return ['ok' => false, 'msg' => '该绩效已有消课记录，不能冲销'];
+            }
+
             $lessons = (int) $row['lessons'];
             $balance = (int) Db::name('fitness_member')->where('id', $memberId)->value('lesson_balance');
             if ($lessons > 0 && $balance < $lessons) {
@@ -404,8 +418,10 @@ class FitnessService
                 $payload['end_date']   = $row['end_date'];
                 unset($payload['lessons']);
             } else {
-                $payload['coach_id']  = (int) $row['coach_id'];
-                $payload['perf_date'] = $row['perf_date'];
+                $payload['coach_id']   = (int) $row['coach_id'];
+                $payload['course_id']  = (int) ($row['course_id'] ?? 0);
+                $payload['course_name'] = (string) ($row['course_name'] ?? '');
+                $payload['perf_date']  = $row['perf_date'];
             }
             Db::name($table)->insert($payload);
             if ($table === self::TABLE_PERF && $lessons > 0) {
@@ -476,12 +492,19 @@ class FitnessService
         if ((int) $member['lesson_balance'] < 1) {
             return ['ok' => false, 'msg' => '课时余额不足，当前剩余 ' . $member['lesson_balance'] . ' 次'];
         }
+        $courseId = (int) ($booking['course_id'] ?? 0);
+        if ($courseId > 0 && FitnessCourseService::remaining($memberId, (int) $booking['coach_id'], $courseId) <= 0) {
+            return ['ok' => false, 'msg' => '该会员在该教练名下已无此课程剩余次数，无法消课，请先新增对应课程绩效'];
+        }
 
         Db::startTrans();
         try {
             Db::name('fitness_lesson_consume')->insert([
                 'member_id'    => $memberId,
                 'booking_id'   => $bookingId,
+                'course_id'      => $courseId,
+                'course_name'    => (string) ($booking['course_name'] ?? ''),
+                'performance_id' => (int) ($booking['performance_id'] ?? 0),
                 'store_id'     => (int) $member['store_id'],
                 'consume_date' => date('Y-m-d H:i:s'),
                 'lessons'      => 1,
@@ -532,22 +555,31 @@ class FitnessService
     }
 
     /**
-     * 教练离职前置校验：名下只要有学员就不允许离职，需先解绑
+     * 教练离职前置校验：只拦截在该教练名下仍有课程剩余次数的学员
+     * 无剩余课时的学员随离职自动解绑，无需管理员逐个解绑。
      *
      * @return array{ok:bool,msg:string,students:int}
      */
     public static function checkResign(int $coachId): array
     {
-        $students = (int) Db::name('fitness_member_coach')->alias('mc')
+        $memberIds = array_map('intval', Db::name('fitness_member_coach')->alias('mc')
             ->join('fitness_member m', 'mc.member_id = m.id', 'LEFT')
             ->where('mc.coach_id', $coachId)
             ->whereNull('m.delete_time')
-            ->count();
-        if ($students > 0) {
+            ->column('mc.member_id'));
+
+        $blocked = [];
+        foreach ($memberIds as $memberId) {
+            if (FitnessCourseService::remainingTotal($memberId, $coachId) > 0) {
+                $name = Db::name('fitness_member')->where('id', $memberId)->value('name');
+                $blocked[] = $name ?: ('学员 #' . $memberId);
+            }
+        }
+        if ($blocked) {
             return [
                 'ok' => false,
-                'msg' => '该教练名下还有 ' . $students . ' 名学员，请先解绑后再办理离职',
-                'students' => $students,
+                'msg' => '该教练名下还有 ' . count($blocked) . ' 名学员存在未上完的课程，请先处理后再离职：' . implode('、', $blocked),
+                'students' => count($blocked),
             ];
         }
         return ['ok' => true, 'msg' => '', 'students' => 0];

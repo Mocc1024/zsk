@@ -97,6 +97,17 @@ class Jwt
     }
 
     /**
+     * 后台管理员 Access Token 有效期（秒）：默认 24 小时自动登出。
+     * 可用 .env 的 ADMIN_JWT_TTL 覆盖；不再沿用旧的 JWT_TTL（2 小时），
+     * 避免线上 .env 里遗留的旧值悄悄把后台会话改回去。
+     */
+    public static function adminAccessTtl(): int
+    {
+        $ttl = (int) (env('ADMIN_JWT_TTL') ?: 86400);
+        return max(300, $ttl);
+    }
+
+    /**
      * C 端用户 Access Token 有效期（秒）
      */
     public static function userAccessTtl(): int

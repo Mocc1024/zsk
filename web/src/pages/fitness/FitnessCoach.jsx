@@ -5,10 +5,10 @@ import {
 } from 'antd';
 import { EditOutlined, PlusOutlined, SearchOutlined, InboxOutlined, UndoOutlined, ExportOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { fitnessCoachApi, fitnessStoreApi, uploadApi, fitnessBookingApi } from '../../api';
+import { fitnessCoachApi, fitnessStoreApi, fitnessCourseApi, uploadApi, fitnessBookingApi } from '../../api';
 import { useAuth } from '../../store/AuthContext';
 import { CoverUpload } from '../../components/UploadFile';
-import { downloadExport } from '../../utils/export';
+import { runExport } from '../../utils/export';
 
 const fmt = 'YYYY-MM-DD HH:mm:ss';
 
@@ -67,6 +67,11 @@ export default function FitnessCoach() {
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState({ page: 1, limit: 10, status: 1 });
 
+  const [coachLessonOpen, setCoachLessonOpen] = useState(false);
+  const [coachLessonTitle, setCoachLessonTitle] = useState('');
+  const [coachLessonRows, setCoachLessonRows] = useState([]);
+  const [coachLessonLoading, setCoachLessonLoading] = useState(false);
+
   const [stores, setStores] = useState([]);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -83,6 +88,7 @@ export default function FitnessCoach() {
   const [perfList, setPerfList] = useState([]);
   const [perfDrawerOpen, setPerfDrawerOpen] = useState(false);
   const [perfStudents, setPerfStudents] = useState([]);
+  const [perfCourses, setPerfCourses] = useState([]);
 
   const [bookingCoach, setBookingCoach] = useState(null);
   const [bookingDrawerOpen, setBookingDrawerOpen] = useState(false);
@@ -97,6 +103,18 @@ export default function FitnessCoach() {
     } finally { setLoading(false); }
   }, [query]);
 
+  const openCoachLessons = async (record, type) => {
+    setCoachLessonTitle(`${record.name} - ${type === 'done' ? '已上课时' : '剩余课时'}`);
+    setCoachLessonOpen(true);
+    setCoachLessonLoading(true);
+    try {
+      const res = await fitnessCoachApi.lessonDetail(record.id);
+      setCoachLessonRows(res.data[type] || []);
+    } finally {
+      setCoachLessonLoading(false);
+    }
+  };
+
   useEffect(() => { fetchList(); }, [fetchList]);
   useEffect(() => { fitnessStoreApi.options().then((r) => setStores(r.data || [])); }, []);
 
@@ -105,13 +123,19 @@ export default function FitnessCoach() {
     setPerfList(res.data.list || []);
   }, []);
 
-  const loadStudents = async () => {
+  const loadStudents = async (coachId = 0) => {
     const res = await fitnessCoachApi.students({ keyword: '' });
     const rows = res.data || [];
-    setStudentPool(rows.map((m) => ({
-      key: m.id,
-      title: `${m.name}（${m.mobile || '无手机号'}）${(m.coach_names || []).length ? ` · 已绑定：${m.coach_names.join('、')}` : ''}`,
-    })));
+    setStudentPool(rows.map((m) => {
+      const boundHere = (m.coach_ids || []).map(Number).includes(Number(coachId));
+      const remaining = Number(m.remaining_by_coach?.[coachId] ?? 0);
+      const locked = boundHere && remaining > 0;
+      return {
+        key: m.id,
+        disabled: locked,
+        title: `${m.name}（${m.mobile || '无手机号'}）${(m.coach_names || []).length ? ` · 已绑定：${m.coach_names.join('、')}` : ''}${locked ? ` · 剩余 ${remaining} 次，不可解绑` : ''}`,
+      };
+    }));
     return rows;
   };
 
@@ -161,7 +185,7 @@ export default function FitnessCoach() {
     if (mode === 'store') {
       bindForm.setFieldsValue({ store_id: record.store_id || undefined });
     } else {
-      const rows = await loadStudents();
+      const rows = await loadStudents(record.id);
       const bound = (rows || []).filter((m) => (m.coach_ids || []).map(Number).includes(Number(record.id))).map((m) => m.id);
       bindForm.setFieldsValue({ member_ids: bound });
       setSelectedStudents(bound);
@@ -186,8 +210,12 @@ export default function FitnessCoach() {
     setPerfCoach(record);
     perfForm.resetFields();
     perfForm.setFieldsValue({ perf_date: dayjs() });
-    const res = await fitnessCoachApi.boundStudents(record.id);
-    setPerfStudents(res.data || []);
+    const [studentRes, courseRes] = await Promise.all([
+      fitnessCoachApi.boundStudents(record.id),
+      record.store_id ? fitnessCourseApi.options(record.store_id) : Promise.resolve({ data: [] }),
+    ]);
+    setPerfStudents(studentRes.data || []);
+    setPerfCourses(courseRes.data || []);
     setPerfOpen(true);
   };
 
@@ -195,6 +223,7 @@ export default function FitnessCoach() {
     const values = await perfForm.validateFields();
     const res = await fitnessCoachApi.performance(perfCoach.id, {
       member_id: values.member_id,
+      course_id: values.course_id,
       perf_date: values.perf_date.format(fmt),
       amount: values.amount,
       lessons: values.lessons,
@@ -222,20 +251,16 @@ export default function FitnessCoach() {
     fetchPerfList(perfCoach.id);
   };
 
-  const handleExportPerf = async () => {
+  const handleExportPerf = () => {
     if (!perfCoach) return;
-    const res = await fitnessCoachApi.performanceExport(perfCoach.id);
-    downloadExport(res, '绩效记录.csv');
-    message.success(`已导出 ${res.data?.count ?? 0} 条记录`);
+    return runExport(() => fitnessCoachApi.performanceExport(perfCoach.id), '绩效记录.csv');
   };
 
-  const handleExportList = async () => {
+  const handleExportList = () => {
     const params = { ...query };
     delete params.page;
     delete params.limit;
-    const res = await fitnessCoachApi.exportList(params);
-    downloadExport(res, '教练列表.csv');
-    message.success(`已导出 ${res.data?.count ?? 0} 条记录`);
+    return runExport(() => fitnessCoachApi.exportList(params), '教练列表.csv');
   };
 
   const fetchBookingList = async (coachId) => {
@@ -255,11 +280,12 @@ export default function FitnessCoach() {
     if (bookingCoach) await fetchBookingList(bookingCoach.id);
   };
 
-  const handleExportBookings = async () => {
+  const handleExportBookings = () => {
     if (!bookingCoach) return;
-    const res = await fitnessBookingApi.exportList(bookingCoach.id);
-    downloadExport(res, `约课记录_${bookingCoach.name}.csv`);
-    message.success(`已导出 ${res.data?.count ?? 0} 条记录`);
+    return runExport(
+      () => fitnessBookingApi.exportList(bookingCoach.id),
+      `约课记录_${bookingCoach.name}.csv`,
+    );
   };
 
   const groupedBookings = () => {
@@ -269,7 +295,7 @@ export default function FitnessCoach() {
       { key: 'today', title: '今天', color: 'blue', items: [] },
       { key: 'tomorrow', title: '明天', color: 'green', items: [] },
       { key: 'future', title: '之后', color: 'cyan', items: [] },
-      { key: 'past', title: '已过期', color: 'default', items: [] },
+      { key: 'past', title: '历史预约', color: 'default', items: [] },
       { key: 'cancelled', title: '已取消', color: 'default', items: [] },
     ];
     bookingRecords.forEach((r) => {
@@ -330,34 +356,50 @@ export default function FitnessCoach() {
             { title: '出生日期', dataIndex: 'birth_date', width: 120 },
             { title: '门店', dataIndex: 'store_name', width: 130 },
             { title: '学员数', dataIndex: 'student_count', width: 90, align: 'right' },
-            { title: '剩余课时', dataIndex: 'lesson_pending', width: 110, align: 'right', render: (v) => `${v || 0} 次` },
-            { title: '已上课时', dataIndex: 'lesson_done', width: 110, align: 'right', render: (v) => `${v || 0} 次` },
+            {
+              title: '剩余课时', dataIndex: 'lesson_pending', width: 110, align: 'right',
+              render: (v, record) => (
+                <Tag color="blue" style={{ cursor: 'pointer', margin: 0 }}
+                  onClick={(e) => { e.stopPropagation(); openCoachLessons(record, 'remaining'); }}>
+                  {v || 0} 次
+                </Tag>
+              ),
+            },
+            {
+              title: '已上课时', dataIndex: 'lesson_done', width: 110, align: 'right',
+              render: (v, record) => (
+                <Tag style={{ cursor: 'pointer', margin: 0 }}
+                  onClick={(e) => { e.stopPropagation(); openCoachLessons(record, 'done'); }}>
+                  {v || 0} 次
+                </Tag>
+              ),
+            },
             {
               title: '证书', dataIndex: 'certificates', width: 90,
               render: (urls) => <Image.PreviewGroup>{(urls || []).slice(0, 3).map((u, i) => <Image key={i} src={u} width={36} height={36} style={{ objectFit: 'cover', borderRadius: 4, marginRight: 4 }} />)}</Image.PreviewGroup>,
             },
             {
               title: '状态', dataIndex: 'status', width: 90,
-              render: (v) => <Tag color={v === 1 ? 'green' : 'default'}>{v === 1 ? '在职' : '离职'}</Tag>,
+              render: (v) => <Tag color={Number(v) === 1 ? 'green' : 'default'}>{Number(v) === 1 ? '在职' : '离职'}</Tag>,
             },
             {
               title: '操作', key: 'action', width: 320, fixed: 'right',
               render: (_, record) => {
-                const active = Number(record.status) === 1;
+                const active = Number(record.status) === 1 && record.status_text !== '离职';
                 return (
                   <Space size={2} wrap>
                     {hasPermission('fitness.coach.update') && <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(record)}>编辑</Button>}
                     {active && hasPermission('fitness.coach.bind-store') && <Button type="link" size="small" onClick={() => openBind(record, 'store')}>绑定门店</Button>}
                     {active && hasPermission('fitness.coach.bind-students') && <Button type="link" size="small" onClick={() => openBind(record, 'students')}>绑定学员</Button>}
-                    {active && hasPermission('fitness.coach.performance') && <>
-                      <Button type="link" size="small" onClick={() => openPerf(record)}>新增绩效</Button>
+                    {hasPermission('fitness.coach.performance') && <>
+                      {active && <Button type="link" size="small" onClick={() => openPerf(record)}>新增绩效</Button>}
                       <Button type="link" size="small" onClick={async () => { setPerfCoach(record); await fetchPerfList(record.id); setPerfDrawerOpen(true); }}>绩效记录</Button>
                     </>}
                     {hasPermission('fitness.booking.list') && (
                       <Button type="link" size="small" onClick={() => openBookingDrawer(record)}>约课情况</Button>
                     )}
                     {active && hasPermission('fitness.coach.resign') && (
-                      <Popconfirm title="确认办理离职？名下存在学员时将被拒绝，请先解绑" onConfirm={() => handleResign(record)}>
+                      <Popconfirm title="确认办理离职？名下若有学员存在未上完课程将被拒绝；其余学员随离职自动解绑" onConfirm={() => handleResign(record)}>
                         <Button type="link" size="small" danger>离职</Button>
                       </Popconfirm>
                     )}
@@ -433,6 +475,13 @@ export default function FitnessCoach() {
             <Select placeholder="请选择学员" showSearch disabled={perfStudents.length === 0}
               options={perfStudents.map((m) => ({ label: `${m.name}（${m.mobile || '无手机号'}）`, value: m.id }))} />
           </Form.Item>
+          <Form.Item name="course_id" label="课程类型（该教练绑定门店）"
+            extra={perfCourses.length === 0 ? '该门店暂未维护课程类型，请先在「门店管理 → 课程类型」中添加' : undefined}
+            rules={[{ required: true, message: '请选择课程类型' }]}>
+            <Select placeholder="请选择课程类型" showSearch optionFilterProp="label"
+              disabled={perfCourses.length === 0}
+              options={perfCourses.map((c) => ({ label: c.name, value: c.id }))} />
+          </Form.Item>
           <Form.Item name="amount" label="金额" rules={[{ required: true, message: '请输入金额' }]}>
             <InputNumber min={0.01} precision={2} style={{ width: '100%' }} prefix="¥" />
           </Form.Item>
@@ -440,6 +489,22 @@ export default function FitnessCoach() {
             <InputNumber min={1} precision={0} style={{ width: '100%' }} addonAfter="次" />
           </Form.Item>
         </Form>
+      </Modal>
+
+      <Modal title={coachLessonTitle} open={coachLessonOpen} onCancel={() => setCoachLessonOpen(false)}
+        footer={null} width={520} destroyOnClose>
+        <Table
+          rowKey="course_id"
+          size="small"
+          loading={coachLessonLoading}
+          dataSource={coachLessonRows}
+          pagination={false}
+          locale={{ emptyText: '暂无课程明细' }}
+          columns={[
+            { title: '课程名称', dataIndex: 'course_name', render: (v) => v || '—' },
+            { title: '次数', dataIndex: 'count', width: 100, align: 'right', render: (v) => `${v} 次` },
+          ]}
+        />
       </Modal>
 
       {/* 绩效记录抽屉 */}
@@ -450,20 +515,35 @@ export default function FitnessCoach() {
         <List
           dataSource={perfList}
           locale={{ emptyText: '暂无绩效记录' }}
-          renderItem={(item) => (
-            <List.Item actions={[item.reverse_of > 0 || Number(item.amount) < 0 ? (
-              <Tag>已冲销</Tag>
-            ) : hasPermission('fitness.coach.performance') && (
-              <Popconfirm title="确认冲销？将同步扣回该学员课时，余额不足时会被拒绝" onConfirm={() => handleReverse(item.id)}>
-                <Button type="link" size="small" danger>冲销</Button>
-              </Popconfirm>
-            )]}>
-              <List.Item.Meta
-                title={<span>{item.member_name} · ¥{Number(item.amount).toFixed(2)} · {item.lessons} 次</span>}
-                description={`门店：${item.store_name || '未知门店'}　日期：${item.perf_date}　录入：${item.create_time}${item.reverse_of ? `　冲销记录 #${item.id}` : ''}`}
-              />
-            </List.Item>
-          )}
+          renderItem={(item) => {
+            const isReversal = Number(item.reverse_of || 0) > 0 || Number(item.amount) < 0;
+            const isReversed = Boolean(item.is_reversed);
+            return (
+              <List.Item
+                style={isReversed
+                  ? { background: '#fafafa', borderLeft: '3px solid #d9d9d9', paddingLeft: 12, borderRadius: 4 }
+                  : isReversal
+                    ? { background: '#f7f4ef', borderLeft: '3px solid #c9a45c', paddingLeft: 12, borderRadius: 4 }
+                    : undefined}
+                actions={[
+                  isReversal ? (
+                    <Tag color="orange">冲销记录</Tag>
+                  ) : isReversed ? (
+                    <Tag>已冲销</Tag>
+                  ) : hasPermission('fitness.coach.performance') ? (
+                    <Popconfirm title="确认冲销？将同步扣回该学员课时，余额不足时会被拒绝" onConfirm={() => handleReverse(item.id)}>
+                      <Button type="link" size="small" danger>冲销</Button>
+                    </Popconfirm>
+                  ) : null,
+                ]}
+              >
+                <List.Item.Meta
+                  title={<span>{item.member_name} · ¥{Number(item.amount).toFixed(2)} · {item.lessons} 次</span>}
+                  description={`门店：${item.store_name || '未知门店'}　课程：${item.course_name || '-'}　日期：${item.perf_date}　录入：${item.create_time}${isReversed ? `　冲销记录 #${item.reversal_id}` : ''}${isReversal ? `　被冲销绩效 #${item.reverse_of}` : ''}`}
+                />
+              </List.Item>
+            );
+          }}
         />
       </Drawer>
 
@@ -507,7 +587,7 @@ export default function FitnessCoach() {
                         <Tag color={item.cancelled ? 'default' : group.color}>{item.status_text}</Tag>
                       </div>
                       <div style={{ color: '#666', marginTop: 4, fontSize: 12 }}>
-                        {start.slice(0, 10)}　时长 {minutes} 分钟
+                        {start.slice(0, 10)}　时长 {minutes} 分钟　课程：{item.course_name || '-'}
                         {item.remark ? `　备注：${item.remark}` : ''}
                       </div>
                     </div>

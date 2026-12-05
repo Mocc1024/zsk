@@ -4,6 +4,7 @@ declare (strict_types = 1);
 namespace app\controller;
 
 use app\BaseController;
+use app\service\FitnessCourseService;
 use app\service\FitnessExportService;
 use app\service\FitnessService;
 use think\facade\Db;
@@ -44,8 +45,8 @@ class FitnessCoachController extends BaseController
         $list  = $query->order('c.id', 'desc')->page($page, $limit)->select()->toArray();
 
         $coachIds = array_column($list, 'id');
-        $lessonMap  = [];
-        $consumeMap = [];
+        $lessonMap = [];
+        $doneMap   = [];
         if ($coachIds) {
             $studentRows = Db::name('fitness_member_coach')->alias('mc')
                 ->join('fitness_member m', 'mc.member_id = m.id', 'LEFT')
@@ -60,38 +61,43 @@ class FitnessCoachController extends BaseController
                 ];
             }
 
-            // 剩余课时 = 该教练绩效记录涉及学员的当前课时余额合计（按学员去重）
+            // 剩余课时 = 该教练绩效记录新增课时 - 该教练约课消课课时（冲销负数已计入绩效）
+            $givenMap = [];
             $perfRows = Db::name('fitness_performance')->alias('p')
                 ->join('fitness_member m', 'p.member_id = m.id', 'LEFT')
                 ->whereIn('p.coach_id', $coachIds)
                 ->whereNull('m.delete_time')
-                ->field('p.coach_id, p.member_id, MAX(m.lesson_balance) AS lesson_balance')
-                ->group('p.coach_id, p.member_id')
+                ->field('p.coach_id, SUM(p.lessons) AS lessons')
+                ->group('p.coach_id')
                 ->select()->toArray();
             foreach ($perfRows as $row) {
-                $cid = (int) $row['coach_id'];
-                if (!isset($lessonMap[$cid])) {
-                    $lessonMap[$cid] = ['student_count' => 0, 'balance' => 0];
-                }
-                $lessonMap[$cid]['balance'] += (int) $row['lesson_balance'];
+                $givenMap[(int) $row['coach_id']] = (int) $row['lessons'];
             }
 
-            $consumeRows = Db::name('fitness_lesson_consume')->alias('c')
-                ->join('fitness_member_coach mc', 'c.member_id = mc.member_id')
-                ->join('fitness_member m', 'c.member_id = m.id')
-                ->whereIn('mc.coach_id', $coachIds)->whereNull('m.delete_time')
-                ->field('mc.coach_id, SUM(c.lessons) AS lessons_total')
-                ->group('mc.coach_id')
+            // 已上课时：直接按消课记录统计，归属取预约记录中的教练，不按当前绑定关系分摊
+            $doneRows = Db::name('fitness_lesson_consume')->alias('c')
+                ->join('fitness_booking b', 'c.booking_id = b.id')
+                ->whereIn('b.coach_id', $coachIds)
+                ->field('b.coach_id, SUM(c.lessons) AS lessons_total')
+                ->group('b.coach_id')
                 ->select()->toArray();
-            foreach ($consumeRows as $row) {
-                $consumeMap[(int) $row['coach_id']] = (int) $row['lessons_total'];
+            foreach ($doneRows as $row) {
+                $doneMap[(int) $row['coach_id']] = (int) $row['lessons_total'];
             }
+
+            // 剩余课时与已上课时同源：绩效新增课时 - 消课课时
+            foreach ($lessonMap as $cid => &$info) {
+                $given = $givenMap[$cid] ?? 0;
+                $used  = $doneMap[$cid] ?? 0;
+                $info['balance'] = max(0, $given - $used);
+            }
+            unset($info);
         }
         foreach ($list as &$item) {
             $cid = (int) $item['id'];
             $item['student_count']   = $lessonMap[$cid]['student_count'] ?? 0;
             $item['lesson_pending']  = $lessonMap[$cid]['balance'] ?? 0;
-            $item['lesson_done']     = $consumeMap[$cid] ?? 0;
+            $item['lesson_done']     = $doneMap[$cid] ?? 0;
             $item['certificates']    = json_decode((string) $item['certificates'], true) ?: [];
             $item['status_text']     = (int) $item['status'] === FitnessService::COACH_ACTIVE ? '在职' : '离职';
         }
@@ -110,6 +116,18 @@ class FitnessCoachController extends BaseController
             ->whereNull('delete_time')->where('status', FitnessService::COACH_ACTIVE)
             ->field('id,name,store_id')->order('id', 'asc')->select()->toArray();
         return $this->success($list);
+    }
+
+    /** 教练课时明细：剩余课时 / 已上课时按课程类型拆分 */
+    public function lessonDetail($id = 0)
+    {
+        $this->checkPermission('fitness.coach.list');
+
+        $id = (int) ($id ?: $this->request->param('id'));
+        if (!Db::name('fitness_coach')->where('id', $id)->whereNull('delete_time')->find()) {
+            return $this->fail('教练不存在或已删除', 404);
+        }
+        return $this->success(FitnessCourseService::coachLessonDetail($id));
     }
 
     /** 详情 */
@@ -263,6 +281,19 @@ class FitnessCoachController extends BaseController
             }
         }
 
+        $oldIds   = array_map('intval', Db::name('fitness_member_coach')->where('coach_id', $id)->column('member_id'));
+        $removed  = array_values(array_diff($oldIds, $memberIds));
+        $blocked  = [];
+        foreach ($removed as $memberId) {
+            if (FitnessCourseService::remainingTotal($memberId, $id) > 0) {
+                $name = Db::name('fitness_member')->where('id', $memberId)->value('name');
+                $blocked[] = $name ?: ('学员 #' . $memberId);
+            }
+        }
+        if ($blocked) {
+            return $this->fail('以下学员在该教练名下还有未上完的课程，不能解绑：' . implode('、', $blocked));
+        }
+
         Db::startTrans();
         try {
             FitnessService::replaceCoachMembers($id, $memberIds);
@@ -301,10 +332,23 @@ class FitnessCoachController extends BaseController
         }
         $list = $query->order('m.id', 'desc')->limit(200)->select()->toArray();
         $coachMap = FitnessService::coachesOfMembers(array_column($list, 'id'));
+        $pairs = [];
+        foreach ($list as $row) {
+            foreach ($coachMap[(int) $row['id']]['ids'] ?? [] as $coachId) {
+                $pairs[] = ['member_id' => (int) $row['id'], 'coach_id' => (int) $coachId];
+            }
+        }
+        $totals = FitnessCourseService::remainingTotals($pairs);
         foreach ($list as &$row) {
-            $info = $coachMap[(int) $row['id']] ?? ['ids' => [], 'names' => []];
+            $memberId = (int) $row['id'];
+            $info = $coachMap[$memberId] ?? ['ids' => [], 'names' => []];
             $row['coach_ids']   = $info['ids'];
             $row['coach_names'] = $info['names'];
+            $row['remaining_by_coach'] = [];
+            foreach ($info['ids'] as $coachId) {
+                $key = $memberId . ':' . (int) $coachId;
+                $row['remaining_by_coach'][(int) $coachId] = $totals[$key] ?? 0;
+            }
         }
         unset($row);
         return $this->success($list);
@@ -341,6 +385,7 @@ class FitnessCoachController extends BaseController
             'coach_id'  => $id,
             'member_id' => (int) ($data['member_id'] ?? 0),
             'store_id'  => (int) $coach['store_id'],
+            'course_id' => (int) ($data['course_id'] ?? 0),
             'perf_date' => trim((string) ($data['perf_date'] ?? '')),
             'amount'    => (float) ($data['amount'] ?? 0),
             'lessons'   => (int) ($data['lessons'] ?? 0),
@@ -367,6 +412,23 @@ class FitnessCoachController extends BaseController
             ->where('p.coach_id', $id);
         $total = (int) (clone $query)->count();
         $list  = $query->order('p.id', 'desc')->page($page, $limit)->select()->toArray();
+
+        $ids = array_map('intval', array_column($list, 'id'));
+        $reversalMap = [];
+        if ($ids) {
+            $reversalRows = Db::name('fitness_performance')
+                ->whereIn('reverse_of', $ids)
+                ->field('id, reverse_of')->select()->toArray();
+            foreach ($reversalRows as $reversalRow) {
+                $reversalMap[(int) $reversalRow['reverse_of']] = (int) $reversalRow['id'];
+            }
+        }
+        foreach ($list as &$row) {
+            $row['reversal_id'] = $reversalMap[(int) $row['id']] ?? 0;
+            $row['is_reversed'] = $row['reversal_id'] > 0;
+        }
+        unset($row);
+
         return $this->success([
             'list' => $list, 'total' => $total, 'page' => $page, 'pageSize' => $limit,
         ]);
@@ -385,7 +447,7 @@ class FitnessCoachController extends BaseController
         return $this->success(null, $res['msg']);
     }
 
-    /** 离职（名下存在学员时拒绝，需先解绑） */
+    /** 离职（仅当名下有学员存在未上完课程时拒绝；其余学员随离职自动解绑） */
     public function resign($id = 0)
     {
         $this->checkPermission('fitness.coach.resign');
@@ -521,6 +583,7 @@ class FitnessCoachController extends BaseController
         $this->checkPermission('fitness.coach.performance');
 
         $id = (int) ($id ?: $this->request->param('id'));
+
         $rows = Db::name('fitness_performance')->alias('p')
             ->field('p.*, m.name AS member_name, s.name AS store_name')
             ->join('fitness_member m', 'p.member_id = m.id', 'LEFT')
@@ -529,23 +592,66 @@ class FitnessCoachController extends BaseController
             ->order('p.id', 'desc')
             ->select()->toArray();
 
+        // 消课次数：按当前导出教练 + 会员 + 课程类型汇总消课记录
+        $memberIds = [];
+        $courseIds = [];
+        foreach ($rows as $row) {
+            $memberIds[(int) ($row['member_id'] ?? 0)] = true;
+            $courseIds[(int) ($row['course_id'] ?? 0)] = true;
+        }
+        $memberIds = array_keys(array_filter($memberIds));
+        $courseIds = array_keys(array_filter($courseIds));
+        $consumedMap = [];
+        if ($memberIds && $courseIds) {
+            $consumeRows = Db::name('fitness_lesson_consume')->alias('c')
+                ->join('fitness_booking b', 'c.booking_id = b.id')
+                ->where('b.coach_id', $id)
+                ->whereIn('c.member_id', $memberIds)
+                ->whereIn('c.course_id', $courseIds)
+                ->field('c.member_id, c.course_id, SUM(c.lessons) AS total')
+                ->group('c.member_id, c.course_id')
+                ->select()->toArray();
+            foreach ($consumeRows as $row) {
+                $key = (int) $row['member_id'] . ':' . (int) $row['course_id'];
+                $consumedMap[$key] = (int) $row['total'];
+            }
+        }
+
+        $ids = array_map('intval', array_column($rows, 'id'));
+        $reversalMap = [];
+        if ($ids) {
+            $reversalRows = Db::name('fitness_performance')
+                ->whereIn('reverse_of', $ids)
+                ->field('id, reverse_of')->select()->toArray();
+            foreach ($reversalRows as $row) {
+                $reversalMap[(int) $row['reverse_of']] = true;
+            }
+        }
+
         $data = [];
         foreach ($rows as $row) {
+            $memberId = (int) ($row['member_id'] ?? 0);
+            $courseId = (int) ($row['course_id'] ?? 0);
+            $recordId = (int) $row['id'];
+            $isReversal = (int) ($row['reverse_of'] ?? 0) > 0 || (float) ($row['amount'] ?? 0) < 0;
+            $status = $isReversal ? '冲销记录' : (isset($reversalMap[$recordId]) ? '已冲销' : '有效');
             $data[] = [
                 $row['id'],
                 $row['member_name'] ?? '',
                 $row['store_name'] ?? '',
+                ($row['course_name'] ?? '') ?: '-',
                 $row['perf_date'] ?? '',
                 $row['amount'] ?? 0,
                 $row['lessons'] ?? 0,
-                ((int) ($row['reverse_of'] ?? 0) > 0 || (float) ($row['amount'] ?? 0) < 0) ? '已冲销' : '有效',
+                $consumedMap[$memberId . ':' . $courseId] ?? 0,
+                $status,
                 $row['create_time'] ?? '',
             ];
         }
 
         return $this->success(FitnessExportService::payload(
             '绩效记录_' . $id . '_' . date('Ymd_His') . '.csv',
-            ['记录ID', '会员', '门店', '绩效日期', '金额(元)', '课时(次)', '状态', '录入时间'],
+            ['记录ID', '会员', '门店', '课程类型', '绩效日期', '金额(元)', '课时(次)', '消课(次)', '状态', '录入时间'],
             $data
         ));
     }

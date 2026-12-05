@@ -1,17 +1,22 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Button, Card, Col, Row, Statistic, Table, Typography, message } from 'antd';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Button, Card, Col, Row, Segmented, Statistic, Table, Typography } from 'antd';
 import { ExportOutlined } from '@ant-design/icons';
 import { fitnessStatApi, fitnessStoreApi } from '../../api';
 import { useAuth } from '../../store/AuthContext';
-import { downloadExport } from '../../utils/export';
+import { runExport } from '../../utils/export';
 
 const money = (v) => `¥ ${Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+const GROUP_TONE = { header: '#fafafa', title: '#262626' };
+const CARD_TONE = { ...GROUP_TONE, underline: '#c9a45c' };
+const COACH_TONE = { ...GROUP_TONE, underline: '#8c9ba5' };
 
 /** 全民健身 - 统计管理：按门店展示业绩与课时、人数 */
 export default function FitnessStat() {
   const { hasPermission } = useAuth();
   const [list, setList] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [view, setView] = useState('all'); // all | card | coach | lessons
 
   const fetchList = useCallback(async () => {
     setLoading(true);
@@ -25,11 +30,7 @@ export default function FitnessStat() {
 
   useEffect(() => { fetchList(); }, [fetchList]);
 
-  const handleExportStores = async () => {
-    const res = await fitnessStoreApi.exportList();
-    downloadExport(res, '门店列表.csv');
-    message.success(`已导出 ${res.data?.count ?? 0} 条记录`);
-  };
+  const handleExportStores = () => runExport(() => fitnessStoreApi.exportList(), '门店列表.csv');
 
   const totals = list.reduce(
     (acc, r) => {
@@ -58,27 +59,82 @@ export default function FitnessStat() {
     }
   );
 
-  const perfColumns = (type) => [
-    {
-      title: '总业绩', dataIndex: ['performance', type, 'total'], width: 120, align: 'right',
-      render: (v) => money(v),
-      sorter: (a, b) => Number(a.performance?.[type]?.total || 0) - Number(b.performance?.[type]?.total || 0),
-    },
-    { title: '今年业绩', dataIndex: ['performance', type, 'year'], width: 120, align: 'right', render: (v) => money(v) },
-    { title: '本月业绩', dataIndex: ['performance', type, 'month'], width: 120, align: 'right', render: (v) => money(v) },
-    { title: '今日业绩', dataIndex: ['performance', type, 'today'], width: 120, align: 'right', render: (v) => money(v) },
-  ];
+  const perfColumns = (type, tone, divider = false) => {
+    const base = [
+      {
+        title: '总业绩', dataIndex: ['performance', type, 'total'], width: 120, align: 'right',
+        render: (v) => money(v),
+        sorter: (a, b) => Number(a.performance?.[type]?.total || 0) - Number(b.performance?.[type]?.total || 0),
+      },
+      { title: '今年业绩', dataIndex: ['performance', type, 'year'], width: 120, align: 'right', render: (v) => money(v) },
+      { title: '本月业绩', dataIndex: ['performance', type, 'month'], width: 120, align: 'right', render: (v) => money(v) },
+      { title: '今日业绩', dataIndex: ['performance', type, 'today'], width: 120, align: 'right', render: (v) => money(v) },
+    ];
+    const border = divider ? '1px solid #e0e0e0' : undefined;
+    return base.map((col, idx) => ({
+      ...col,
+      onHeaderCell: () => ({
+        style: {
+          background: tone.header,
+          color: tone.title,
+          ...(idx === 0 && border ? { borderLeft: border } : {}),
+        },
+      }),
+      onCell: () => ({ style: idx === 0 && border ? { borderLeft: border } : {} }),
+    }));
+  };
 
-  const columns = [
-    { title: '门店', dataIndex: 'store_name', width: 140, fixed: 'left' },
-    { title: '会员卡业绩', children: perfColumns('card') },
-    { title: '教练绩效业绩', children: perfColumns('coach') },
-    { title: '已上课时', dataIndex: 'lesson_done', width: 110, align: 'right' },
-    { title: '待上课时', dataIndex: 'lesson_pending', width: 110, align: 'right' },
-    { title: '会员数', dataIndex: 'member_count', width: 100, align: 'right' },
-    { title: '教练数', dataIndex: 'coach_count', width: 100, align: 'right' },
-    { title: '企业数', dataIndex: 'enterprise_count', width: 100, align: 'right' },
-  ];
+  const groupColumn = (title, children, tone, divider = false) => ({
+    title,
+    children,
+    onHeaderCell: () => ({
+      style: {
+        background: tone.header,
+        color: tone.title,
+        textAlign: 'center',
+        boxShadow: `inset 0 -2px 0 ${tone.underline}`,
+        ...(divider ? { borderLeft: '1px solid #e0e0e0' } : {}),
+      },
+    }),
+  });
+
+  const columns = useMemo(() => {
+    const storeColumn = { title: '门店', dataIndex: 'store_name', width: 140, fixed: 'left' };
+    const cardGroup = groupColumn('会员卡业绩', perfColumns('card', CARD_TONE), CARD_TONE);
+    const coachGroup = groupColumn('教练绩效业绩', perfColumns('coach', COACH_TONE, true), COACH_TONE, true);
+    const otherColumns = [
+      { title: '已上课时', dataIndex: 'lesson_done', width: 110, align: 'right' },
+      { title: '待上课时', dataIndex: 'lesson_pending', width: 110, align: 'right' },
+      { title: '会员数', dataIndex: 'member_count', width: 100, align: 'right' },
+      { title: '教练数', dataIndex: 'coach_count', width: 100, align: 'right' },
+      { title: '企业数', dataIndex: 'enterprise_count', width: 100, align: 'right' },
+    ];
+    const groups = {
+      all: [storeColumn, cardGroup, coachGroup, ...otherColumns],
+      card: [storeColumn, cardGroup],
+      coach: [storeColumn, coachGroup],
+      lessons: [storeColumn, ...otherColumns],
+    };
+    return groups[view] || groups.all;
+  }, [view]);
+
+  const leafColumns = columns.flatMap((col) => col.children || [col]);
+  const summaryMap = {
+    store_name: <strong>合计</strong>,
+    'performance.card.total': <strong>{money(totals.cardTotal)}</strong>,
+    'performance.card.year': money(totals.cardYear),
+    'performance.card.month': money(totals.cardMonth),
+    'performance.card.today': money(totals.cardToday),
+    'performance.coach.total': <strong>{money(totals.coachTotal)}</strong>,
+    'performance.coach.year': money(totals.coachYear),
+    'performance.coach.month': money(totals.coachMonth),
+    'performance.coach.today': money(totals.coachToday),
+    lesson_done: totals.done,
+    lesson_pending: totals.pending,
+    member_count: totals.member,
+    coach_count: totals.coachCount,
+    enterprise_count: totals.enterprise,
+  };
 
   return (
     <div>
@@ -106,30 +162,37 @@ export default function FitnessStat() {
       </Row>
 
       <Card bordered={false}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+          <Typography.Text type="secondary">按维度查看表格数据</Typography.Text>
+          <Segmented
+            value={view}
+            onChange={setView}
+            options={[
+              { label: '全部数据', value: 'all' },
+              { label: '会员卡业绩', value: 'card' },
+              { label: '教练绩效', value: 'coach' },
+              { label: '课时与人数', value: 'lessons' },
+            ]}
+          />
+        </div>
         <Table
           rowKey="store_id"
           loading={loading}
           dataSource={list}
           columns={columns}
-          scroll={{ x: 1900 }}
+          scroll={{ x: 'max-content' }}
           pagination={false}
           summary={() => (
             <Table.Summary fixed>
               <Table.Summary.Row>
-                <Table.Summary.Cell index={0}><strong>合计</strong></Table.Summary.Cell>
-                <Table.Summary.Cell index={1} align="right"><strong>{money(totals.cardTotal)}</strong></Table.Summary.Cell>
-                <Table.Summary.Cell index={2} align="right">{money(totals.cardYear)}</Table.Summary.Cell>
-                <Table.Summary.Cell index={3} align="right">{money(totals.cardMonth)}</Table.Summary.Cell>
-                <Table.Summary.Cell index={4} align="right">{money(totals.cardToday)}</Table.Summary.Cell>
-                <Table.Summary.Cell index={5} align="right"><strong>{money(totals.coachTotal)}</strong></Table.Summary.Cell>
-                <Table.Summary.Cell index={6} align="right">{money(totals.coachYear)}</Table.Summary.Cell>
-                <Table.Summary.Cell index={7} align="right">{money(totals.coachMonth)}</Table.Summary.Cell>
-                <Table.Summary.Cell index={8} align="right">{money(totals.coachToday)}</Table.Summary.Cell>
-                <Table.Summary.Cell index={9} align="right">{totals.done}</Table.Summary.Cell>
-                <Table.Summary.Cell index={10} align="right">{totals.pending}</Table.Summary.Cell>
-                <Table.Summary.Cell index={11} align="right">{totals.member}</Table.Summary.Cell>
-                <Table.Summary.Cell index={12} align="right">{totals.coachCount}</Table.Summary.Cell>
-                <Table.Summary.Cell index={13} align="right">{totals.enterprise}</Table.Summary.Cell>
+                {leafColumns.map((col, index) => {
+                  const key = Array.isArray(col.dataIndex) ? col.dataIndex.join('.') : col.dataIndex;
+                  return (
+                    <Table.Summary.Cell key={key || index} index={index} align={col.align}>
+                      {summaryMap[key] ?? null}
+                    </Table.Summary.Cell>
+                  );
+                })}
               </Table.Summary.Row>
             </Table.Summary>
           )}

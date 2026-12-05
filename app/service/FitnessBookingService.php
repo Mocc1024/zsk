@@ -13,7 +13,9 @@ use think\facade\Db;
  *   2. 时间段由管理员选择起止时间（年月日 + 时分，秒固定为 00），结束必须晚于开始；
  *   3. 同一教练的有效预约时间段不能重叠，事务内锁教练行后检查以防止并发重复；
  *   4. 不限制会员可约数量与提前天数，仅禁止开始时间早于当前时间；
- *   5. 取消保留记录可查；已消课预约不可取消；预约创建仅校验余额不扣课时，取消未消课预约也不联动课时。
+ *   5. 取消保留记录可查；已消课预约不可取消；预约创建仅校验余额不扣课时，取消未消课预约也不联动课时；
+ *   6. 课程类型必须从该教练绑定门店的可用课程中选择，且会员在该教练名下该课程须有剩余次数；
+ *      预约只校验不扣次数，消课时才扣，记录保存名称快照供消课与展示使用。
  */
 class FitnessBookingService
 {
@@ -75,7 +77,7 @@ class FitnessBookingService
         if (!$coach) {
             return ['ok' => false, 'msg' => '教练档案不存在'];
         }
-        return ['ok' => true, 'msg' => ''];
+        return ['ok' => true, 'msg' => '', 'store_id' => (int) $coach['store_id']];
     }
 
     /**
@@ -83,7 +85,7 @@ class FitnessBookingService
      *
      * @return array{ok:bool,msg:string,id?:int}
      */
-    public static function create(int $memberId, int $coachId, string $start, string $end, string $remark = ''): array
+    public static function create(int $memberId, int $coachId, string $start, string $end, string $remark = '', int $courseId = 0): array
     {
         $startTime = self::normalizeTime($start);
         $endTime   = self::normalizeTime($end);
@@ -104,6 +106,10 @@ class FitnessBookingService
         if (!$bind['ok']) {
             return $bind;
         }
+        $course = FitnessCourseService::snapshot($courseId, (int) $bind['store_id']);
+        if (!$course) {
+            return ['ok' => false, 'msg' => '请选择该教练绑定门店的课程类型'];
+        }
 
         Db::startTrans();
         try {
@@ -118,6 +124,12 @@ class FitnessBookingService
             if (!$member || (int) $member['lesson_balance'] <= 0) {
                 Db::rollback();
                 return ['ok' => false, 'msg' => '该会员课时余额不足，无法预约，请先增加课时'];
+            }
+            // 自动绑定一条最早可用绩效：未被预约/消课占用且仍有剩余课时
+            $performance = FitnessCourseService::allocatePerformance($memberId, $coachId, $courseId);
+            if (!$performance) {
+                Db::rollback();
+                return ['ok' => false, 'msg' => '该会员在该教练名下没有可预约的课程绩效（现有绩效可能已被预约或消课占用）'];
             }
             $overlap = Db::name(self::TABLE)
                 ->where('coach_id', $coachId)
@@ -134,6 +146,9 @@ class FitnessBookingService
             $id  = Db::name(self::TABLE)->insertGetId([
                 'coach_id'    => $coachId,
                 'member_id'   => $memberId,
+                'course_id'      => $course['course_id'],
+                'course_name'    => $course['course_name'],
+                'performance_id' => $performance['id'],
                 'start_time'  => $startTime,
                 'end_time'    => $endTime,
                 'remark'      => mb_substr(trim($remark), 0, 200),

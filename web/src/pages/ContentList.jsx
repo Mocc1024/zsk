@@ -33,6 +33,7 @@ import {
 import { categoryApi, commentAuditApi, contentApi, tagApi } from '../api';
 import { useAuth } from '../store/AuthContext';
 import { CONTENT_STATUS, contentStatusColor, contentStatusLabel } from '../utils/constants';
+import { runExport } from '../utils/export';
 
 const { RangePicker } = DatePicker;
 
@@ -162,38 +163,16 @@ export default function ContentList() {
     fetchList();
   };
 
-  /** 导出：把后端返回的文本/二进制组装成文件下载 */
-  const handleExport = async (format) => {
+  /** 导出：统一走全局导出锁，防止重复点击 */
+  const handleExport = (format) => {
     const ids = selectedRowKeys.length ? selectedRowKeys : undefined;
-    try {
-      const res = await contentApi.exportFile({ format, ids });
-      const { filename, mime, encoding, content } = res.data || {};
-
-      let blob;
-      if (encoding === 'base64') {
-        const binary = atob(content || '');
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) {
-          bytes[i] = binary.charCodeAt(i);
-        }
-        blob = new Blob([bytes], { type: mime });
-      } else {
-        blob = new Blob([content || ''], { type: `${mime};charset=utf-8` });
-      }
-
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = filename;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-
-      message.success(res.msg || '导出成功');
-    } catch (e) {
-      // 错误提示已由拦截器统一处理
-    }
+    return runExport(
+      () => contentApi.exportFile({ format, ids }),
+      `内容导出.${format === 'zip' ? 'zip' : 'csv'}`,
+      (res) => res.msg || '导出成功',
+    ).catch(() => {
+      // 错误提示已由请求拦截器统一处理
+    });
   };
 
   const columns = useMemo(

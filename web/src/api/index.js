@@ -200,6 +200,16 @@ export const fitnessStoreApi = {
   restore: (id) => request.put(`/fitness/store/${id}/restore`),
   remove: (id) => request.delete(`/fitness/store/${id}`),
   exportList: (params) => request.get('/fitness/store/export', { params }),
+  exportPerformance: (id) => request.get(`/fitness/store/${id}/export-performance`),
+  exportCard: (id) => request.get(`/fitness/store/${id}/export-card`),
+};
+
+/** 全民健身 - 门店课程类型 */
+export const fitnessCourseApi = {
+  options: (storeId, params) => request.get('/fitness/course-type/options', { params: { store_id: storeId, ...params } }),
+  create: (data) => request.post('/fitness/course-type', data),
+  update: (id, data) => request.put(`/fitness/course-type/${id}`, data),
+  remove: (id) => request.delete(`/fitness/course-type/${id}`),
 };
 
 /** 全民健身 - 教练管理 */
@@ -208,6 +218,7 @@ export const fitnessCoachApi = {
   options: () => request.get('/fitness/coach/options'),
   students: (params) => request.get('/fitness/coach/students', { params }),
   detail: (id) => request.get(`/fitness/coach/${id}`),
+  lessonDetail: (id) => request.get(`/fitness/coach/${id}/lesson-detail`),
   create: (data) => request.post('/fitness/coach', data),
   update: (id, data) => request.put(`/fitness/coach/${id}`, data),
   bindStore: (id, storeId) => request.put(`/fitness/coach/${id}/store`, { store_id: storeId }),
@@ -226,6 +237,8 @@ export const fitnessCoachApi = {
 export const fitnessMemberApi = {
   list: (params) => request.get('/fitness/member', { params }),
   detail: (id) => request.get(`/fitness/member/${id}`),
+  lessonDetail: (id) => request.get(`/fitness/member/${id}/lesson-detail`),
+  lessonDetailExport: (id) => request.get(`/fitness/member/${id}/lesson-detail/export`),
   create: (data) => request.post('/fitness/member', data),
   update: (id, data) => request.put(`/fitness/member/${id}`, data),
   remove: (id) => request.delete(`/fitness/member/${id}`),

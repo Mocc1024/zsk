@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Button, Card, DatePicker, Divider, Form, Input, InputNumber, Modal, Popconfirm, Select,
-  Space, Table, Tag, TimePicker, Typography, message, Drawer, List,
+  Space, Statistic, Table, Tag, TimePicker, Typography, message, Drawer, List,
 } from 'antd';
 import { EditOutlined, PlusOutlined, SearchOutlined, UndoOutlined, ExportOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import {
-  fitnessMemberApi, fitnessStoreApi, fitnessEnterpriseApi, fitnessCoachApi, fitnessBookingApi,
+  fitnessMemberApi, fitnessStoreApi, fitnessEnterpriseApi, fitnessCoachApi, fitnessCourseApi, fitnessBookingApi,
 } from '../../api';
 import { useAuth } from '../../store/AuthContext';
 import { CoverUpload } from '../../components/UploadFile';
-import { downloadExport } from '../../utils/export';
+import { runExport } from '../../utils/export';
 
 const fmt = 'YYYY-MM-DD HH:mm:ss';
 
@@ -42,6 +42,12 @@ export default function FitnessMember() {
   const [drawerType, setDrawerType] = useState('consume'); // consume | card
   const [records, setRecords] = useState([]);
 
+  const [lessonOpen, setLessonOpen] = useState(false);
+  const [lessonMember, setLessonMember] = useState(null);
+  const [lessonRows, setLessonRows] = useState([]);
+  const [lessonBalance, setLessonBalance] = useState(0);
+  const [lessonLoading, setLessonLoading] = useState(false);
+
   const [bookingOpen, setBookingOpen] = useState(false);
   const [bookingDate, setBookingDate] = useState(dayjs());
   const [bookingRange, setBookingRange] = useState([dayjs(), dayjs().add(1, 'hour')]);
@@ -49,6 +55,8 @@ export default function FitnessMember() {
   const [bookingCoachId, setBookingCoachId] = useState(0);
   const [bookingCoachOptions, setBookingCoachOptions] = useState([]);
   const [bookingCoachName, setBookingCoachName] = useState('');
+  const [bookingCourses, setBookingCourses] = useState([]);
+  const [bookingCourseId, setBookingCourseId] = useState(0);
   const [bookingRecords, setBookingRecords] = useState([]);
   const [bookingSubmitting, setBookingSubmitting] = useState(false);
 
@@ -117,22 +125,40 @@ export default function FitnessMember() {
     fetchList();
   };
 
-  const handleExportRecords = async () => {
+  const handleExportRecords = () => {
     if (!activeMember) return;
-    const res = drawerType === 'consume'
-      ? await fitnessMemberApi.consumeExport(activeMember.id)
-      : await fitnessMemberApi.cardExport(activeMember.id);
-    downloadExport(res, drawerType === 'consume' ? '消课记录.csv' : '办卡记录.csv');
-    message.success(`已导出 ${res.data?.count ?? 0} 条记录`);
+    const fallbackName = drawerType === 'consume' ? '消课记录.csv' : '办卡记录.csv';
+    return runExport(
+      () => (drawerType === 'consume'
+        ? fitnessMemberApi.consumeExport(activeMember.id)
+        : fitnessMemberApi.cardExport(activeMember.id)),
+      fallbackName,
+    );
   };
 
-  const handleExportList = async () => {
+  const handleExportList = () => {
     const params = { ...query };
     delete params.page;
     delete params.limit;
-    const res = await fitnessMemberApi.exportList(params);
-    downloadExport(res, '会员列表.csv');
-    message.success(`已导出 ${res.data?.count ?? 0} 条记录`);
+    return runExport(() => fitnessMemberApi.exportList(params), '会员列表.csv');
+  };
+
+  const openLessonDetail = async (record) => {
+    setLessonMember(record);
+    setLessonOpen(true);
+    setLessonLoading(true);
+    try {
+      const res = await fitnessMemberApi.lessonDetail(record.id);
+      setLessonRows(res.data.list || []);
+      setLessonBalance(res.data.balance || 0);
+    } finally {
+      setLessonLoading(false);
+    }
+  };
+
+  const handleExportLessonDetail = () => {
+    if (!lessonMember) return;
+    return runExport(() => fitnessMemberApi.lessonDetailExport(lessonMember.id), '课时余额明细.csv');
   };
 
   const openConsume = async (record) => {
@@ -198,6 +224,28 @@ export default function FitnessMember() {
     fetchList();
   };
 
+  const loadBookingCourses = async (coachId, member = activeMember) => {
+    let storeId = coaches.find((c) => c.id === coachId)?.store_id;
+    if (!storeId) {
+      const coachRes = await fitnessCoachApi.options();
+      const options = coachRes.data || [];
+      setCoaches(options);
+      storeId = options.find((c) => c.id === coachId)?.store_id;
+    }
+    if (!storeId) {
+      setBookingCourses([]);
+      setBookingCourseId(0);
+      return;
+    }
+    const res = await fitnessCourseApi.options(storeId, {
+      member_id: member?.id || 0,
+      coach_id: coachId,
+    });
+    const rows = res.data || [];
+    setBookingCourses(rows);
+    setBookingCourseId((prev) => (rows.some((c) => c.id === prev && Number(c.remaining) > 0) ? prev : 0));
+  };
+
   const loadBooking = async (date, member = activeMember, coachId = bookingCoachId) => {
     if (!member || !coachId) {
       setBookedRanges([]);
@@ -226,10 +274,11 @@ export default function FitnessMember() {
     setBookingRange([today, today.add(1, 'hour')]);
     setBookingOpen(true);
     loadBooking(today.format('YYYY-MM-DD'), record, firstCoach);
+    loadBookingCourses(firstCoach, record);
   };
 
   const handleBookingCreate = async () => {
-    if (!activeMember || !bookingCoachId || !bookingDate || !bookingRange || bookingRange.length !== 2) return;
+    if (!activeMember || !bookingCoachId || !bookingCourseId || !bookingDate || !bookingRange || bookingRange.length !== 2) return;
     const dateStr = bookingDate.format('YYYY-MM-DD');
     const start = `${dateStr} ${bookingRange[0].format('HH:mm')}`;
     const end = `${dateStr} ${bookingRange[1].format('HH:mm')}`;
@@ -242,6 +291,7 @@ export default function FitnessMember() {
       const res = await fitnessBookingApi.create({
         member_id: activeMember.id,
         coach_id: bookingCoachId,
+        course_id: bookingCourseId,
         start_time: start,
         end_time: end,
       });
@@ -337,7 +387,12 @@ export default function FitnessMember() {
             { title: '企业', dataIndex: 'enterprise_name', width: 120, render: (v) => v || <span style={{ color: '#999' }}>未绑定</span> },
             {
               title: '课时余额', dataIndex: 'lesson_balance', width: 100, align: 'right',
-              render: (v) => <Tag color={Number(v) > 0 ? 'blue' : 'default'}>{v} 次</Tag>,
+              render: (v, record) => (
+                <Tag color={Number(v) > 0 ? 'blue' : 'default'} style={{ cursor: 'pointer' }}
+                  onClick={(e) => { e.stopPropagation(); openLessonDetail(record); }}>
+                  {v} 次
+                </Tag>
+              ),
             },
             {
               title: '最晚卡到期', dataIndex: 'max_card_end_date', width: 120,
@@ -422,7 +477,7 @@ export default function FitnessMember() {
             <Select placeholder="请选择预约记录" showSearch optionFilterProp="label" disabled={consumeBookings.length === 0}
               options={consumeBookings.map((item) => ({
                 value: item.id,
-                label: `${item.start_time} 至 ${item.end_time} · ${item.coach_name || '未知教练'}`,
+                label: `${item.start_time} 至 ${item.end_time} · ${item.coach_name || '未知教练'} · ${item.course_name || '未记录课程'}`,
               }))} />
           </Form.Item>
           <Form.Item name="remark" label="备注"><Input placeholder="选填" /></Form.Item>
@@ -480,13 +535,35 @@ export default function FitnessMember() {
                   ? <span>{item.start_time && item.end_time ? `${item.start_time} 至 ${item.end_time}` : item.consume_date} · 消耗 {item.lessons} 次</span>
                   : <span>¥{Number(item.amount).toFixed(2)} · 有效期 {item.start_date} 至 {item.end_date}</span>}
                 description={drawerType === 'consume'
-                  ? `${item.coach_name ? `教练：${item.coach_name}　` : ''}${item.booking_id ? '来源：预约课程　' : ''}录入：${item.create_time || '—'}${item.remark ? '　备注：' + item.remark : ''}`
+                  ? `${item.coach_name ? `教练：${item.coach_name}　` : ''}课程：${item.course_name || '-'}　${item.booking_id ? '来源：预约课程　' : ''}录入：${item.create_time || '—'}${item.remark ? '　备注：' + item.remark : ''}`
                   : `门店：${item.store_name || '未知门店'}　办卡日期：${item.card_date}　录入：${item.create_time}`}
               />
             </List.Item>
           )}
         />
       </Drawer>
+
+      {/* 课时余额明细：按教练 + 课程类型拆分 */}
+      <Modal title={`课时余额明细 - ${lessonMember?.name || ''}`} open={lessonOpen}
+        onCancel={() => setLessonOpen(false)} footer={null} width={720} destroyOnClose
+        extra={<Button size="small" icon={<ExportOutlined />} onClick={handleExportLessonDetail}>导出明细</Button>}>
+        <div style={{ marginBottom: 16, padding: '12px 16px', background: '#fafafa', borderRadius: 8 }}>
+          <Statistic title="会员总课时余额" value={lessonBalance} suffix="次" />
+        </div>
+        <Table
+          rowKey={(row) => `${row.coach_id}-${row.course_id}`}
+          loading={lessonLoading}
+          dataSource={lessonRows}
+          size="small"
+          pagination={false}
+          locale={{ emptyText: '暂无按课程统计的剩余课时（历史无课程类型的课时不计入）' }}
+          columns={[
+            { title: '教练', dataIndex: 'coach_name', width: 160, render: (v) => v || '—' },
+            { title: '课程类型', dataIndex: 'course_name', render: (v) => v || '—' },
+            { title: '剩余课时', dataIndex: 'remaining', width: 120, align: 'right', render: (v) => `${v} 次` },
+          ]}
+        />
+      </Modal>
 
       {/* 预约课程抽屉：会员选具体年月日时分预约绑定教练 */}
       <Drawer title={`预约课程 - ${activeMember?.name || ''}`} open={bookingOpen}
@@ -496,7 +573,23 @@ export default function FitnessMember() {
         <div style={{ marginTop: 8, display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
           <Select placeholder="请选择教练" style={{ width: 180 }} value={bookingCoachId || undefined}
             options={bookingCoachOptions} disabled={bookingCoachOptions.length === 0}
-            onChange={(v) => { setBookingCoachId(v); if (bookingDate) loadBooking(bookingDate.format('YYYY-MM-DD'), activeMember, v); }} />
+            onChange={(v) => {
+              setBookingCoachId(v);
+              setBookingCourseId(0);
+              loadBookingCourses(v, activeMember);
+              if (bookingDate) loadBooking(bookingDate.format('YYYY-MM-DD'), activeMember, v);
+            }} />
+          <Select placeholder="请选择课程类型" style={{ width: 200 }} value={bookingCourseId || undefined}
+            options={bookingCourses.map((c) => {
+              const remaining = Number(c.remaining ?? 0);
+              return {
+                label: `${c.name}（剩余 ${remaining} 次）`,
+                value: c.id,
+                disabled: remaining <= 0,
+              };
+            })}
+            disabled={bookingCourses.length === 0}
+            onChange={(v) => setBookingCourseId(v)} />
           <DatePicker format="YYYY-MM-DD" placeholder="预约日期" value={bookingDate}
             onChange={(d) => { setBookingDate(d); if (d) loadBooking(d.format('YYYY-MM-DD'), activeMember, bookingCoachId); }}
             disabledDate={(d) => d && d.isBefore(dayjs(), 'day')} style={{ width: 160 }} />
@@ -504,8 +597,16 @@ export default function FitnessMember() {
             placeholder={['开始时间', '结束时间']} value={bookingRange}
             onChange={(v) => setBookingRange(v)} disabledTime={disabledRangeTime} />
           <Button type="primary" onClick={handleBookingCreate} loading={bookingSubmitting}
-            disabled={!bookingCoachId || !bookingDate || !bookingRange || bookingRange.length !== 2}>确认预约</Button>
+            disabled={!bookingCoachId || !bookingCourseId || !bookingDate || !bookingRange || bookingRange.length !== 2
+              || Number(bookingCourses.find((c) => c.id === bookingCourseId)?.remaining ?? 0) <= 0}>确认预约</Button>
         </div>
+        {bookingCourses.some((c) => Number(c.remaining ?? 0) <= 0) && (
+          <div style={{ marginTop: 8 }}>
+            <Typography.Text type="warning">
+              灰色课程表示当前教练名下该课程剩余次数为 0，请先为该会员新增对应课程绩效后再预约。
+            </Typography.Text>
+          </div>
+        )}
         {bookedRanges.length > 0 && (
           <div style={{ marginTop: 12 }}>
             <Typography.Text type="secondary">该日已被约（不能重叠）：</Typography.Text>
@@ -520,7 +621,7 @@ export default function FitnessMember() {
             <List.Item>
               <List.Item.Meta
                 title={<span>{item.start_time} 至 {item.end_time} · {item.coach_name || '—'} <Tag color={item.cancelled ? 'default' : item.consumed ? 'orange' : 'green'}>{item.status_text}</Tag></span>}
-                description={`预约时间：${item.create_time || '—'}${item.cancelled ? `　取消时间：${item.delete_time}` : ''}${item.remark ? `　备注：${item.remark}` : ''}`}
+                description={`课程：${item.course_name || '-'}　预约时间：${item.create_time || '—'}${item.cancelled ? `　取消时间：${item.delete_time}` : ''}${item.remark ? `　备注：${item.remark}` : ''}`}
               />
             </List.Item>
           )} />

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  Button, Card, Form, Input, InputNumber, Modal, Popconfirm, Row, Col,
+  Button, Card, Form, Input, InputNumber, List, Modal, Popconfirm, Row, Col,
   Select, Space, Statistic, Table, Tag, Typography, message,
 } from 'antd';
-import { EditOutlined, PlusOutlined, SearchOutlined, UndoOutlined } from '@ant-design/icons';
-import { fitnessStoreApi } from '../../api';
+import { EditOutlined, ExportOutlined, PlusOutlined, SearchOutlined, UndoOutlined } from '@ant-design/icons';
+import { fitnessStoreApi, fitnessCourseApi } from '../../api';
 import { useAuth } from '../../store/AuthContext';
+import { runExport } from '../../utils/export';
 
 const money = (v) => `¥ ${Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -22,6 +23,13 @@ export default function FitnessStore() {
   const [editing, setEditing] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [currentId, setCurrentId] = useState(null);
+
+  const [courseForm] = Form.useForm();
+  const [courseOpen, setCourseOpen] = useState(false);
+  const [courseStore, setCourseStore] = useState(null);
+  const [courses, setCourses] = useState([]);
+  const [courseEditing, setCourseEditing] = useState(null);
+  const [courseLoading, setCourseLoading] = useState(false);
 
   const fetchList = useCallback(async () => {
     setLoading(true);
@@ -88,6 +96,65 @@ export default function FitnessStore() {
     fetchList();
   };
 
+  const handleExportPerformance = () => {
+    if (!currentId) return;
+    return runExport(() => fitnessStoreApi.exportPerformance(currentId), '门店绩效业绩.csv');
+  };
+
+  const handleExportCard = () => {
+    if (!currentId) return;
+    return runExport(() => fitnessStoreApi.exportCard(currentId), '门店会员卡业绩.csv');
+  };
+
+  const loadCourses = async (storeId) => {
+    setCourseLoading(true);
+    try {
+      const res = await fitnessCourseApi.options(storeId);
+      setCourses(res.data || []);
+    } finally {
+      setCourseLoading(false);
+    }
+  };
+
+  const openCourses = (record) => {
+    setCourseStore(record);
+    setCourseEditing(null);
+    courseForm.resetFields();
+    setCourseOpen(true);
+    loadCourses(record.id);
+  };
+
+  const handleCourseSubmit = async () => {
+    const { name } = await courseForm.validateFields();
+    if (courseEditing) {
+      await fitnessCourseApi.update(courseEditing.id, { name });
+      message.success('保存成功');
+    } else {
+      await fitnessCourseApi.create({ store_id: courseStore.id, name });
+      message.success('新增成功');
+    }
+    setCourseEditing(null);
+    courseForm.resetFields();
+    loadCourses(courseStore.id);
+  };
+
+  const startEditCourse = (record) => {
+    setCourseEditing(record);
+    courseForm.setFieldsValue({ name: record.name });
+  };
+
+  const cancelEditCourse = () => {
+    setCourseEditing(null);
+    courseForm.resetFields();
+  };
+
+  const handleCourseDelete = async (id) => {
+    await fitnessCourseApi.remove(id);
+    message.success('删除成功');
+    if (courseEditing?.id === id) cancelEditCourse();
+    loadCourses(courseStore.id);
+  };
+
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16 }}>
@@ -97,18 +164,24 @@ export default function FitnessStore() {
         )}
       </div>
 
-      <Card bordered={false} style={{ marginBottom: 16 }} title="当前门店概况"
-        extra={
-          <Space>
-            <span style={{ color: '#999' }}>切换门店：</span>
-            <select
-              value={currentId ?? ''}
-              onChange={(e) => setCurrentId(Number(e.target.value))}
-              style={{ padding: '4px 8px', minWidth: 180, borderRadius: 6, border: '1px solid #d9d9d9' }}
-            >
-              {list.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
-          </Space>
+      <Card bordered={false} style={{ marginBottom: 16 }}
+        title={
+          <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
+            <Space>
+              <span>当前门店概况</span>
+              <select
+                value={currentId ?? ''}
+                onChange={(e) => setCurrentId(Number(e.target.value))}
+                style={{ padding: '4px 8px', minWidth: 180, borderRadius: 6, border: '1px solid #d9d9d9' }}
+              >
+                {list.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            </Space>
+            <Space>
+              <Button size="small" icon={<ExportOutlined />} onClick={handleExportPerformance}>导出全部教练绩效</Button>
+              <Button size="small" icon={<ExportOutlined />} onClick={handleExportCard}>导出全部会员卡业绩</Button>
+            </Space>
+          </div>
         }
       >
         <Row gutter={[16, 16]}>
@@ -171,7 +244,7 @@ export default function FitnessStore() {
                 : <Tag color="green">启用</Tag>,
             },
             {
-              title: '操作', key: 'action', width: 160, fixed: 'right',
+              title: '操作', key: 'action', width: 240, fixed: 'right',
               render: (_, record) => (
                 <Space size={4}>
                   {record.delete_time ? (hasPermission('fitness.store.delete') && (
@@ -182,6 +255,9 @@ export default function FitnessStore() {
                     <>
                       {hasPermission('fitness.store.update') && (
                         <Button type="link" size="small" icon={<EditOutlined />} onClick={(e) => { e.stopPropagation(); openEdit(record); }}>编辑</Button>
+                      )}
+                      {hasPermission('fitness.store.course') && (
+                        <Button type="link" size="small" onClick={(e) => { e.stopPropagation(); openCourses(record); }}>课程类型</Button>
                       )}
                       {hasPermission('fitness.store.delete') && (
                         <Popconfirm title="确认删除该门店？存在关联档案时将被拒绝" onConfirm={() => handleDelete(record.id)}>
@@ -213,6 +289,37 @@ export default function FitnessStore() {
           <Form.Item name="address" label="门店地址"><Input placeholder="选填" /></Form.Item>
           <Form.Item name="sort" label="排序"><InputNumber min={0} style={{ width: '100%' }} /></Form.Item>
         </Form>
+      </Modal>
+
+      {/* 门店课程类型：填写课程名称，删除后历史业务记录保留名称快照 */}
+      <Modal title={`课程类型 - ${courseStore?.name || ''}`} open={courseOpen}
+        onCancel={() => setCourseOpen(false)} footer={null} width={520} destroyOnClose>
+        <Form form={courseForm} layout="inline" onFinish={handleCourseSubmit} style={{ marginBottom: 16 }}>
+          <Form.Item name="name" rules={[{ required: true, message: '请输入课程名称' }]} style={{ flex: 1 }}>
+            <Input placeholder="请输入课程名称" maxLength={100} onPressEnter={(e) => { e.preventDefault(); courseForm.submit(); }} />
+          </Form.Item>
+          <Form.Item style={{ marginBottom: 0 }}>
+            <Space>
+              <Button type="primary" htmlType="submit">{courseEditing ? '保存' : '添加'}</Button>
+              {courseEditing && <Button onClick={cancelEditCourse}>取消</Button>}
+            </Space>
+          </Form.Item>
+        </Form>
+        <List
+          loading={courseLoading}
+          dataSource={courses}
+          locale={{ emptyText: '暂无课程类型，请在上方添加' }}
+          renderItem={(item) => (
+            <List.Item actions={[
+              <Button type="link" size="small" icon={<EditOutlined />} onClick={() => startEditCourse(item)}>编辑</Button>,
+              <Popconfirm title="确认删除该课程类型？历史业务记录仍保留原课程名称" onConfirm={() => handleCourseDelete(item.id)}>
+                <Button type="link" size="small" danger>删除</Button>
+              </Popconfirm>,
+            ]}>
+              <List.Item.Meta title={item.name} />
+            </List.Item>
+          )}
+        />
       </Modal>
     </div>
   );

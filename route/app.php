@@ -174,10 +174,18 @@ Route::group('api', function () {
         Route::get('fitness/store/options', '\app\controller\FitnessStoreController@options');
         Route::get('fitness/store', '\app\controller\FitnessStoreController@index');
         Route::get('fitness/store/export', '\app\controller\FitnessStoreController@export');
+        Route::get('fitness/store/:id/export-performance', '\app\controller\FitnessStoreController@exportPerformance');
+        Route::get('fitness/store/:id/export-card', '\app\controller\FitnessStoreController@exportCard');
         Route::post('fitness/store', '\app\controller\FitnessStoreController@save');
         Route::put('fitness/store/:id/restore', '\app\controller\FitnessStoreController@restore');
         Route::put('fitness/store/:id', '\app\controller\FitnessStoreController@update');
         Route::delete('fitness/store/:id', '\app\controller\FitnessStoreController@delete');
+
+        // 门店课程类型（在门店管理弹窗内维护）
+        Route::get('fitness/course-type/options', '\app\controller\FitnessCourseController@options');
+        Route::post('fitness/course-type', '\app\controller\FitnessCourseController@save');
+        Route::put('fitness/course-type/:id', '\app\controller\FitnessCourseController@update');
+        Route::delete('fitness/course-type/:id', '\app\controller\FitnessCourseController@delete');
 
         // 教练管理
         Route::get('fitness/coach/options', '\app\controller\FitnessCoachController@options');
@@ -186,6 +194,7 @@ Route::group('api', function () {
         Route::get('fitness/coach', '\app\controller\FitnessCoachController@index');
         Route::get('fitness/coach/export', '\app\controller\FitnessCoachController@export');
         Route::post('fitness/coach', '\app\controller\FitnessCoachController@save');
+        Route::get('fitness/coach/:id/lesson-detail', '\app\controller\FitnessCoachController@lessonDetail');
         Route::get('fitness/coach/:id', '\app\controller\FitnessCoachController@read');
         Route::put('fitness/coach/:id', '\app\controller\FitnessCoachController@update');
         Route::put('fitness/coach/:id/store', '\app\controller\FitnessCoachController@bindStore');
@@ -202,6 +211,8 @@ Route::group('api', function () {
         Route::get('fitness/member/export', '\app\controller\FitnessMemberController@export');
         Route::post('fitness/member', '\app\controller\FitnessMemberController@save');
         Route::get('fitness/member/:id', '\app\controller\FitnessMemberController@read');
+        Route::get('fitness/member/:id/lesson-detail', '\app\controller\FitnessMemberController@lessonDetail');
+        Route::get('fitness/member/:id/lesson-detail/export', '\app\controller\FitnessMemberController@lessonDetailExport');
         Route::put('fitness/member/:id', '\app\controller\FitnessMemberController@update');
         Route::delete('fitness/member/:id', '\app\controller\FitnessMemberController@delete');
         Route::post('fitness/member/:id/restore', '\app\controller\FitnessMemberController@restore');

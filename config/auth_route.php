@@ -135,10 +135,17 @@ return [
     ['GET', 'api/fitness/store/options', 'fitness.store.list'],
     ['GET', 'api/fitness/store', 'fitness.store.list'],
     ['GET', 'api/fitness/store/export', 'fitness.store.list'],
+    ['GET', 'api/fitness/store/:id/export-performance', 'fitness.store.list'],
+    ['GET', 'api/fitness/store/:id/export-card', 'fitness.store.list'],
     ['POST', 'api/fitness/store', 'fitness.store.create'],
     ['PUT', 'api/fitness/store/:id', 'fitness.store.update'],
     ['PUT', 'api/fitness/store/:id/restore', 'fitness.store.delete'],
     ['DELETE', 'api/fitness/store/:id', 'fitness.store.delete'],
+
+    // 门店课程类型（下拉仅登录即可；增删改需 fitness.store.course）
+    ['POST', 'api/fitness/course-type', 'fitness.store.course'],
+    ['PUT', 'api/fitness/course-type/:id', 'fitness.store.course'],
+    ['DELETE', 'api/fitness/course-type/:id', 'fitness.store.course'],
 
     // 教练管理
     ['GET', 'api/fitness/coach/options', 'fitness.coach.list'],
@@ -148,6 +155,7 @@ return [
     ['GET', 'api/fitness/coach/export', 'fitness.coach.list'],
     ['POST', 'api/fitness/coach', 'fitness.coach.create'],
     ['GET', 'api/fitness/coach/:id', 'fitness.coach.list'],
+    ['GET', 'api/fitness/coach/:id/lesson-detail', 'fitness.coach.list'],
     ['PUT', 'api/fitness/coach/:id', 'fitness.coach.update'],
     ['PUT', 'api/fitness/coach/:id/store', 'fitness.coach.bind-store'],
     ['PUT', 'api/fitness/coach/:id/students', 'fitness.coach.bind-students'],
@@ -163,6 +171,8 @@ return [
     ['GET', 'api/fitness/member/export', 'fitness.member.list'],
     ['POST', 'api/fitness/member', 'fitness.member.create'],
     ['GET', 'api/fitness/member/:id', 'fitness.member.list'],
+    ['GET', 'api/fitness/member/:id/lesson-detail', 'fitness.member.list'],
+    ['GET', 'api/fitness/member/:id/lesson-detail/export', 'fitness.member.list'],
     ['PUT', 'api/fitness/member/:id', 'fitness.member.update'],
     ['DELETE', 'api/fitness/member/:id', 'fitness.member.delete'],
     ['POST', 'api/fitness/member/:id/restore', 'fitness.member.delete'],

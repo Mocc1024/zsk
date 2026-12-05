@@ -53,8 +53,9 @@ class FitnessBookingController extends BaseController
         $startTime = trim((string) $this->input('start_time', ''));
         $endTime   = trim((string) $this->input('end_time', ''));
         $remark    = trim((string) $this->input('remark', ''));
+        $courseId  = (int) $this->input('course_id', 0);
 
-        $result = FitnessBookingService::create($memberId, $coachId, $startTime, $endTime, $remark);
+        $result = FitnessBookingService::create($memberId, $coachId, $startTime, $endTime, $remark, $courseId);
         if (!$result['ok']) {
             return $this->fail($result['msg']);
         }
@@ -114,6 +115,7 @@ class FitnessBookingController extends BaseController
             $data[] = [
                 $row['id'],
                 $row['member_name'] ?? '',
+                ($row['course_name'] ?? '') ?: '-',
                 $row['start_time'] ?? '',
                 $row['end_time'] ?? '',
                 $row['cancelled'] ? '已取消' : ($row['consumed'] ? '已消课' : '已预约'),
@@ -126,7 +128,7 @@ class FitnessBookingController extends BaseController
 
         return $this->success(FitnessExportService::payload(
             '约课记录_' . $coachId . '_' . date('Ymd_His') . '.csv',
-            ['记录ID', '会员', '开始时间', '结束时间', '状态', '消课时间', '备注', '预约时间', '取消时间'],
+            ['记录ID', '会员', '课程类型', '开始时间', '结束时间', '状态', '消课时间', '备注', '预约时间', '取消时间'],
             $data
         ));
     }

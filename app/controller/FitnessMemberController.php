@@ -4,6 +4,7 @@ declare (strict_types = 1);
 namespace app\controller;
 
 use app\BaseController;
+use app\service\FitnessCourseService;
 use app\service\FitnessExportService;
 use app\service\FitnessService;
 use think\facade\Db;
@@ -70,6 +71,45 @@ class FitnessMemberController extends BaseController
         $list = [$row];
         $this->attachCoaches($list);
         return $this->success($list[0]);
+    }
+
+    /** 会员课时余额明细：按教练 + 课程类型拆分，只列剩余 > 0 的组合 */
+    public function lessonDetail($id = 0)
+    {
+        $this->checkPermission('fitness.member.list');
+
+        $id  = (int) ($id ?: $this->request->param('id'));
+        $res = FitnessCourseService::memberLessonDetail($id);
+        if (!$res['ok']) {
+            return $this->fail($res['msg'], 404);
+        }
+        return $this->success([
+            'list'    => $res['rows'],
+            'total'   => $res['total'],
+            'balance' => $res['balance'],
+        ]);
+    }
+
+    /** 会员课时余额明细导出（CSV） */
+    public function lessonDetailExport($id = 0)
+    {
+        $this->checkPermission('fitness.member.list');
+
+        $id  = (int) ($id ?: $this->request->param('id'));
+        $res = FitnessCourseService::memberLessonDetail($id);
+        if (!$res['ok']) {
+            return $this->fail($res['msg'], 404);
+        }
+
+        $data = [];
+        foreach ($res['rows'] as $row) {
+            $data[] = [$row['coach_name'], $row['course_name'], $row['remaining']];
+        }
+        return $this->success(FitnessExportService::payload(
+            '课时余额明细_' . $id . '_' . date('Ymd_His') . '.csv',
+            ['教练', '课程类型', '剩余课时(次)'],
+            $data
+        ));
     }
 
     /** 新增会员（同时创建 zsk_user 账号） */
@@ -380,6 +420,7 @@ class FitnessMemberController extends BaseController
                 $row['id'],
                 $period,
                 $row['coach_name'] ?? '',
+                ($row['course_name'] ?? '') ?: '-',
                 $row['store_name'] ?? '',
                 $row['lessons'] ?? 0,
                 $row['remark'] ?? '',
@@ -389,7 +430,7 @@ class FitnessMemberController extends BaseController
 
         return $this->success(FitnessExportService::payload(
             '消课记录_' . $id . '_' . date('Ymd_His') . '.csv',
-            ['记录ID', '消课时间', '教练', '门店', '课时(次)', '备注', '录入时间'],
+            ['记录ID', '消课时间', '教练', '课程类型', '门店', '课时(次)', '备注', '录入时间'],
             $data
         ));
     }

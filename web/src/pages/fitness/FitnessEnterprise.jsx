@@ -6,7 +6,7 @@ import {
 import { EditOutlined, PlusOutlined, SearchOutlined, UndoOutlined, ExportOutlined } from '@ant-design/icons';
 import { fitnessEnterpriseApi, fitnessStoreApi, fitnessMemberApi } from '../../api';
 import { useAuth } from '../../store/AuthContext';
-import { downloadExport } from '../../utils/export';
+import { runExport } from '../../utils/export';
 
 /** 全民健身 - 企业管理 */
 export default function FitnessEnterprise() {
@@ -88,13 +88,11 @@ export default function FitnessEnterprise() {
     fetchList();
   };
 
-  const handleExportList = async () => {
+  const handleExportList = () => {
     const params = { ...query };
     delete params.page;
     delete params.limit;
-    const res = await fitnessEnterpriseApi.exportList(params);
-    downloadExport(res, '企业列表.csv');
-    message.success(`已导出 ${res.data?.count ?? 0} 条记录`);
+    return runExport(() => fitnessEnterpriseApi.exportList(params), '企业列表.csv');
   };
 
   const openBind = async (record) => {

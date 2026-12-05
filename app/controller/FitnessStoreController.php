@@ -172,6 +172,130 @@ class FitnessStoreController extends BaseController
         return $this->success(null, '保存成功');
     }
 
+    /** 导出该门店全部教练（在职+离职）的绩效业绩明细 */
+    public function exportPerformance($id = 0)
+    {
+        $this->checkPermission('fitness.store.list');
+
+        $id = (int) ($id ?: $this->request->param('id'));
+        $store = Db::name('fitness_store')->where('id', $id)->find();
+        if (!$store) {
+            return $this->fail('门店不存在', 404);
+        }
+
+        $rows = Db::name('fitness_performance')->alias('p')
+            ->field('p.*, m.name AS member_name, c.name AS coach_name, s.name AS store_name')
+            ->join('fitness_member m', 'p.member_id = m.id', 'LEFT')
+            ->join('fitness_coach c', 'p.coach_id = c.id', 'LEFT')
+            ->join('fitness_store s', 'p.store_id = s.id', 'LEFT')
+            ->where('p.store_id', $id)
+            ->order('p.id', 'desc')
+            ->select()->toArray();
+
+        $ids = array_map('intval', array_column($rows, 'id'));
+        $consumedMap = [];
+        if ($ids) {
+            $usedRows = Db::name('fitness_lesson_consume')
+                ->whereIn('performance_id', $ids)
+                ->field('performance_id, SUM(lessons) AS total')
+                ->group('performance_id')->select()->toArray();
+            foreach ($usedRows as $row) {
+                $consumedMap[(int) $row['performance_id']] = (int) $row['total'];
+            }
+        }
+        $reversalMap = [];
+        if ($ids) {
+            $reversalRows = Db::name('fitness_performance')
+                ->whereIn('reverse_of', $ids)
+                ->field('id, reverse_of')->select()->toArray();
+            foreach ($reversalRows as $row) {
+                $reversalMap[(int) $row['reverse_of']] = true;
+            }
+        }
+
+        $data = [];
+        foreach ($rows as $row) {
+            $recordId = (int) $row['id'];
+            $isReversal = (int) ($row['reverse_of'] ?? 0) > 0 || (float) ($row['amount'] ?? 0) < 0;
+            $status = $isReversal ? '冲销记录' : (isset($reversalMap[$recordId]) ? '已冲销' : '有效');
+            $data[] = [
+                $recordId,
+                $row['coach_name'] ?? '',
+                $row['member_name'] ?? '',
+                $row['store_name'] ?? '',
+                ($row['course_name'] ?? '') ?: '-',
+                $row['perf_date'] ?? '',
+                $row['amount'] ?? 0,
+                $row['lessons'] ?? 0,
+                $consumedMap[$recordId] ?? 0,
+                $status,
+                $row['create_time'] ?? '',
+            ];
+        }
+
+        return $this->success(FitnessExportService::payload(
+            '门店绩效业绩_' . $id . '_' . date('Ymd_His') . '.csv',
+            ['记录ID', '教练', '学员', '门店', '课程类型', '绩效日期', '金额(元)', '课时(次)', '消课(次)', '状态', '录入时间'],
+            $data
+        ));
+    }
+
+    /** 导出该门店全部会员（启用+禁用）的会员卡业绩明细 */
+    public function exportCard($id = 0)
+    {
+        $this->checkPermission('fitness.store.list');
+
+        $id = (int) ($id ?: $this->request->param('id'));
+        $store = Db::name('fitness_store')->where('id', $id)->find();
+        if (!$store) {
+            return $this->fail('门店不存在', 404);
+        }
+
+        $rows = Db::name('fitness_member_card')->alias('c')
+            ->field('c.*, m.name AS member_name, s.name AS store_name')
+            ->join('fitness_member m', 'c.member_id = m.id', 'LEFT')
+            ->join('fitness_store s', 'c.store_id = s.id', 'LEFT')
+            ->where('c.store_id', $id)
+            ->order('c.id', 'desc')
+            ->select()->toArray();
+
+        $ids = array_map('intval', array_column($rows, 'id'));
+        $reversalMap = [];
+        if ($ids) {
+            $reversalRows = Db::name('fitness_member_card')
+                ->whereIn('reverse_of', $ids)
+                ->field('id, reverse_of')->select()->toArray();
+            foreach ($reversalRows as $row) {
+                $reversalMap[(int) $row['reverse_of']] = true;
+            }
+        }
+
+        $data = [];
+        foreach ($rows as $row) {
+            $recordId = (int) $row['id'];
+            $reversed = (int) ($row['reverse_of'] ?? 0) > 0
+                || (float) ($row['amount'] ?? 0) < 0
+                || isset($reversalMap[$recordId]);
+            $data[] = [
+                $recordId,
+                $row['member_name'] ?? '',
+                $row['store_name'] ?? '',
+                $row['card_date'] ?? '',
+                $row['start_date'] ?? '',
+                $row['end_date'] ?? '',
+                $row['amount'] ?? 0,
+                $reversed ? '已冲销' : '有效',
+                $row['create_time'] ?? '',
+            ];
+        }
+
+        return $this->success(FitnessExportService::payload(
+            '门店会员卡业绩_' . $id . '_' . date('Ymd_His') . '.csv',
+            ['记录ID', '会员', '门店', '办卡日期', '开始日期', '到期日期', '金额(元)', '状态', '录入时间'],
+            $data
+        ));
+    }
+
     /** 删除（有关联档案时拒绝） */
     public function delete($id = 0)
     {

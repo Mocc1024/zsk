@@ -428,7 +428,7 @@ class AuthController extends BaseController
         Context::setAdmin($admin->toArray());
         $this->log('auth', 'login', '账号 ' . $admin->getAttr('username') . ' 登录成功');
 
-        $ttl   = (int) (env('JWT_TTL') ?: 7200);
+        $ttl   = Jwt::adminAccessTtl();
         $token = Jwt::encode([
             'id'       => $admin->getAttr('id'),
             'username' => $admin->getAttr('username'),
