@@ -21,6 +21,9 @@ return [
     ['POST', 'api/content/batch-restore', 'content.restore'],
     ['POST', 'api/content/batch-force-delete', 'content.force-delete'],
     ['POST', 'api/content/export', 'content.export'],
+
+// 异步导出任务（export/task、export/file）不在此映射固定权限点：
+// 只要求登录，具体导出 type 的权限由 ExportTaskController 在创建、进度、下载时按 PERMISSION_MAP 复核。
     ['GET', 'api/content/:id', 'content.list'],
     ['PUT', 'api/content/:id', 'content.update'],
     ['DELETE', 'api/content/:id', 'content.delete'],
@@ -134,15 +137,13 @@ return [
     // 门店管理
     ['GET', 'api/fitness/store/options', 'fitness.store.list'],
     ['GET', 'api/fitness/store', 'fitness.store.list'],
-    ['GET', 'api/fitness/store/export', 'fitness.store.list'],
-    ['GET', 'api/fitness/store/:id/export-performance', 'fitness.store.list'],
-    ['GET', 'api/fitness/store/:id/export-card', 'fitness.store.list'],
     ['POST', 'api/fitness/store', 'fitness.store.create'],
     ['PUT', 'api/fitness/store/:id', 'fitness.store.update'],
     ['PUT', 'api/fitness/store/:id/restore', 'fitness.store.delete'],
     ['DELETE', 'api/fitness/store/:id', 'fitness.store.delete'],
 
-    // 门店课程类型（下拉仅登录即可；增删改需 fitness.store.course）
+    // 门店课程类型（下拉需 fitness.course.view；增删改需 fitness.store.course）
+    ['GET', 'api/fitness/course-type/options', 'fitness.course.view'],
     ['POST', 'api/fitness/course-type', 'fitness.store.course'],
     ['PUT', 'api/fitness/course-type/:id', 'fitness.store.course'],
     ['DELETE', 'api/fitness/course-type/:id', 'fitness.store.course'],
@@ -152,7 +153,6 @@ return [
     ['GET', 'api/fitness/coach/students', 'fitness.coach.bind-students'],
     ['POST', 'api/fitness/coach/performance-reverse', 'fitness.coach.performance'],
     ['GET', 'api/fitness/coach', 'fitness.coach.list'],
-    ['GET', 'api/fitness/coach/export', 'fitness.coach.list'],
     ['POST', 'api/fitness/coach', 'fitness.coach.create'],
     ['GET', 'api/fitness/coach/:id', 'fitness.coach.list'],
     ['GET', 'api/fitness/coach/:id/lesson-detail', 'fitness.coach.list'],
@@ -161,27 +161,22 @@ return [
     ['PUT', 'api/fitness/coach/:id/students', 'fitness.coach.bind-students'],
     ['POST', 'api/fitness/coach/:id/performance', 'fitness.coach.performance'],
     ['GET', 'api/fitness/coach/:id/performance', 'fitness.coach.performance'],
-    ['GET', 'api/fitness/coach/:id/performance/export', 'fitness.coach.performance'],
     ['GET', 'api/fitness/coach/:id/bound-students', 'fitness.coach.performance'],
     ['POST', 'api/fitness/coach/:id/resign', 'fitness.coach.resign'],
     ['POST', 'api/fitness/coach/:id/restore', 'fitness.coach.resign'],
 
     // 会员管理
     ['GET', 'api/fitness/member', 'fitness.member.list'],
-    ['GET', 'api/fitness/member/export', 'fitness.member.list'],
     ['POST', 'api/fitness/member', 'fitness.member.create'],
     ['GET', 'api/fitness/member/:id', 'fitness.member.list'],
     ['GET', 'api/fitness/member/:id/lesson-detail', 'fitness.member.list'],
-    ['GET', 'api/fitness/member/:id/lesson-detail/export', 'fitness.member.list'],
     ['PUT', 'api/fitness/member/:id', 'fitness.member.update'],
     ['DELETE', 'api/fitness/member/:id', 'fitness.member.delete'],
     ['POST', 'api/fitness/member/:id/restore', 'fitness.member.delete'],
     ['POST', 'api/fitness/member/:id/consume', 'fitness.member.consume'],
     ['GET', 'api/fitness/member/:id/consume', 'fitness.member.consume'],
-    ['GET', 'api/fitness/member/:id/consume/export', 'fitness.member.consume'],
     ['DELETE', 'api/fitness/member/consume/:id', 'fitness.member.consume'],
     ['GET', 'api/fitness/member/:id/card', 'fitness.member.card'],
-    ['GET', 'api/fitness/member/:id/card/export', 'fitness.member.card'],
     ['POST', 'api/fitness/member/:id/card', 'fitness.member.card'],
     ['POST', 'api/fitness/member/card/reverse', 'fitness.member.card'],
 
@@ -191,12 +186,10 @@ return [
     ['GET', 'api/fitness/booking/list-by-coach', 'fitness.booking.list'],
     ['POST', 'api/fitness/booking/create', 'fitness.booking.create'],
     ['POST', 'api/fitness/booking/cancel', 'fitness.booking.cancel'],
-    ['GET', 'api/fitness/booking/export', 'fitness.booking.list'],
 
     // 企业管理
     ['GET', 'api/fitness/enterprise/options', 'fitness.enterprise.list'],
     ['GET', 'api/fitness/enterprise', 'fitness.enterprise.list'],
-    ['GET', 'api/fitness/enterprise/export', 'fitness.enterprise.list'],
     ['POST', 'api/fitness/enterprise', 'fitness.enterprise.create'],
     ['GET', 'api/fitness/enterprise/:id', 'fitness.enterprise.list'],
     ['PUT', 'api/fitness/enterprise/:id', 'fitness.enterprise.update'],

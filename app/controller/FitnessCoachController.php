@@ -8,12 +8,13 @@ use app\service\FitnessCourseService;
 use app\service\FitnessExportService;
 use app\service\FitnessService;
 use think\facade\Db;
+use think\facade\Log;
 
 /**
  * 全民健身 - 教练管理
  *
  * 教练档案与 zsk_user 一对一：加入教练时新开前台账号（手机号=用户名，
- * 初始密码=手机号后6位）；档案手机号可改，但不回写 zsk_user。
+ * 初始密码为系统随机生成并在创建响应中返回一次）；档案手机号可改，但不回写 zsk_user。
  */
 class FitnessCoachController extends BaseController
 {
@@ -164,6 +165,10 @@ class FitnessCoachController extends BaseController
         if (!$check['ok']) {
             return $this->fail($check['msg']);
         }
+        $birthDate = trim((string) ($data['birth_date'] ?? ''));
+        if ($birthDate !== '' && !FitnessService::isValidDate($birthDate, 'Y-m-d')) {
+            return $this->fail('出生日期格式不正确');
+        }
         $storeId = (int) ($data['store_id'] ?? 0);
         if ($storeId <= 0 || !Db::name('fitness_store')->where('id', $storeId)->whereNull('delete_time')->find()) {
             return $this->fail('请选择有效门店');
@@ -171,13 +176,13 @@ class FitnessCoachController extends BaseController
 
         Db::startTrans();
         try {
-            $userId = FitnessService::createFrontUser($mobile, $name, trim((string) ($data['avatar'] ?? '')));
+            $user = FitnessService::createFrontUser($mobile, $name, trim((string) ($data['avatar'] ?? '')));
             $id = Db::name('fitness_coach')->insertGetId([
-                'user_id'      => $userId,
+                'user_id'      => $user['id'],
                 'name'         => $name,
                 'mobile'       => $mobile,
                 'avatar'       => trim((string) ($data['avatar'] ?? '')),
-                'birth_date'   => $data['birth_date'] ?: null,
+                'birth_date'   => $birthDate !== '' ? $birthDate : null,
                 'bio'          => trim((string) ($data['bio'] ?? '')),
                 'certificates' => json_encode($this->cleanUrls($data['certificates'] ?? []), JSON_UNESCAPED_UNICODE),
                 'store_id'     => $storeId,
@@ -188,11 +193,15 @@ class FitnessCoachController extends BaseController
             Db::commit();
         } catch (\Throwable $e) {
             Db::rollback();
-            return $this->fail('加入失败：' . $e->getMessage());
+            Log::error('加入教练失败：' . $e->getMessage());
+            if (FitnessService::isDuplicateKeyException($e)) {
+                return $this->fail('该手机号已关联前台账号，不能重复创建档案');
+            }
+            return $this->fail('加入失败，请稍后重试');
         }
 
-        $this->log('fitness.coach', 'create', '加入教练：' . $name . '（初始密码为手机号后6位）');
-        return $this->success(['id' => (int) $id], '已加入，前台登录密码为手机号后 6 位');
+        $this->log('fitness.coach', 'create', '加入教练：' . $name);
+        return $this->success(['id' => (int) $id, 'initial_password' => $user['password']], '已加入');
     }
 
     /** 编辑资料（手机号仅改档案，不回写 zsk_user） */
@@ -221,18 +230,33 @@ class FitnessCoachController extends BaseController
             }
         }
 
+        if (array_key_exists('birth_date', $data)) {
+            $birthDate = trim((string) $data['birth_date']);
+            if ($birthDate !== '' && !FitnessService::isValidDate($birthDate, 'Y-m-d')) {
+                return $this->fail('出生日期格式不正确');
+            }
+        }
+
         $payload = ['update_time' => date('Y-m-d H:i:s')];
         foreach (['name', 'mobile', 'avatar', 'birth_date', 'bio'] as $field) {
             if (array_key_exists($field, $data)) {
                 $payload[$field] = in_array($field, ['birth_date'], true)
-                    ? ($data[$field] ?: null)
+                    ? (($birthDate ?? '') !== '' ? $birthDate : null)
                     : trim((string) $data[$field]);
             }
         }
         if (array_key_exists('certificates', $data)) {
             $payload['certificates'] = json_encode($this->cleanUrls($data['certificates']), JSON_UNESCAPED_UNICODE);
         }
-        Db::name('fitness_coach')->where('id', $id)->update($payload);
+        try {
+            Db::name('fitness_coach')->where('id', $id)->update($payload);
+        } catch (\Throwable $e) {
+            Log::error('编辑教练失败：' . $e->getMessage());
+            if (FitnessService::isDuplicateKeyException($e)) {
+                return $this->fail('该手机号已关联其他档案');
+            }
+            return $this->fail('保存失败，请稍后重试');
+        }
 
         $this->log('fitness.coach', 'update', '编辑教练 #' . $id);
         return $this->success(null, '保存成功');
@@ -250,6 +274,18 @@ class FitnessCoachController extends BaseController
         }
         if ($storeId <= 0 || !Db::name('fitness_store')->where('id', $storeId)->whereNull('delete_time')->find()) {
             return $this->fail('请选择有效门店');
+        }
+        // 已绑定的学员必须属于目标门店，避免改绑后学员/教练门店漂移
+        $mismatch = Db::name('fitness_member')->alias('m')
+            ->join('fitness_member_coach mc', 'mc.member_id = m.id')
+            ->where('mc.coach_id', $id)->whereNull('m.delete_time')
+            ->where('m.store_id', '<>', $storeId)
+            ->column('m.name');
+        $legacy = Db::name('fitness_member')->where('coach_id', $id)->whereNull('delete_time')
+            ->where('store_id', '<>', $storeId)->column('name');
+        $mismatch = array_values(array_unique(array_filter(array_merge($mismatch, $legacy))));
+        if ($mismatch) {
+            return $this->fail('以下学员的门店与目标门店不一致，请先调整后再绑定：' . implode('、', $mismatch));
         }
         Db::name('fitness_coach')->where('id', $id)->update([
             'store_id' => $storeId, 'update_time' => date('Y-m-d H:i:s'),
@@ -269,23 +305,40 @@ class FitnessCoachController extends BaseController
             return $this->fail('学员列表格式不正确');
         }
         $memberIds = array_values(array_unique(array_filter(array_map('intval', $memberIds))));
-        if (!Db::name('fitness_coach')->where('id', $id)->whereNull('delete_time')->find()) {
+        $coach = Db::name('fitness_coach')->where('id', $id)->whereNull('delete_time')->find();
+        if (!$coach) {
             return $this->fail('教练不存在或已删除', 404);
         }
         if ($memberIds) {
-            $validIds = array_map('intval', Db::name('fitness_member')
-                ->whereIn('id', $memberIds)->whereNull('delete_time')->column('id'));
+            $validRows = Db::name('fitness_member')->whereIn('id', $memberIds)->whereNull('delete_time')
+                ->field('id,name,store_id')->select()->toArray();
+            $validIds = array_map(static function ($row) { return (int) $row['id']; }, $validRows);
             $invalid = array_diff($memberIds, $validIds);
             if ($invalid) {
                 return $this->fail('以下学员不存在或已禁用：' . implode('、', $invalid));
+            }
+            // 教练与学员必须同门店，避免跨门店绑定导致门店归属漂移
+            $storeMismatch = [];
+            foreach ($validRows as $row) {
+                if ((int) $row['store_id'] !== (int) $coach['store_id']) {
+                    $storeMismatch[] = $row['name'] ?: ('学员 #' . $row['id']);
+                }
+            }
+            if ($storeMismatch) {
+                return $this->fail('以下学员与教练不在同一门店，不能绑定：' . implode('、', $storeMismatch));
             }
         }
 
         $oldIds   = array_map('intval', Db::name('fitness_member_coach')->where('coach_id', $id)->column('member_id'));
         $removed  = array_values(array_diff($oldIds, $memberIds));
+        $pairs = [];
+        foreach ($removed as $memberId) {
+            $pairs[] = ['member_id' => $memberId, 'coach_id' => $id];
+        }
+        $totals = FitnessCourseService::remainingTotals($pairs);
         $blocked  = [];
         foreach ($removed as $memberId) {
-            if (FitnessCourseService::remainingTotal($memberId, $id) > 0) {
+            if (($totals[$memberId . ':' . $id] ?? 0) > 0) {
                 $name = Db::name('fitness_member')->where('id', $memberId)->value('name');
                 $blocked[] = $name ?: ('学员 #' . $memberId);
             }
@@ -312,7 +365,8 @@ class FitnessCoachController extends BaseController
             Db::commit();
         } catch (\Throwable $e) {
             Db::rollback();
-            return $this->fail('绑定失败：' . $e->getMessage());
+            Log::error('教练绑定学员失败：' . $e->getMessage());
+            return $this->fail('绑定失败，请稍后重试');
         }
 
         $this->log('fitness.coach', 'bind-students', '教练 #' . $id . ' 绑定 ' . count($memberIds) . ' 名学员');
@@ -480,7 +534,8 @@ class FitnessCoachController extends BaseController
             Db::commit();
         } catch (\Throwable $e) {
             Db::rollback();
-            return $this->fail('离职办理失败：' . $e->getMessage());
+            Log::error('教练离职失败：' . $e->getMessage());
+            return $this->fail('离职办理失败，请稍后重试');
         }
 
         $this->log('fitness.coach', 'resign', '教练离职 #' . $id . '：' . $coach['name']);
@@ -512,7 +567,8 @@ class FitnessCoachController extends BaseController
             Db::commit();
         } catch (\Throwable $e) {
             Db::rollback();
-            return $this->fail('恢复失败：' . $e->getMessage());
+            Log::error('教练复职失败：' . $e->getMessage());
+            return $this->fail('恢复失败，请稍后重试');
         }
 
         $this->log('fitness.coach', 'restore', '教练复职 #' . $id . '：' . $coach['name']);
@@ -544,15 +600,20 @@ class FitnessCoachController extends BaseController
 
         $rows = $query->order('c.id', 'desc')->select()->toArray();
         $coachIds = array_column($rows, 'id');
-        $studentCounts = [];
+        $studentNames = [];
         if ($coachIds) {
-            $countRows = Db::name('fitness_member_coach')->alias('mc')
+            $studentRows = Db::name('fitness_member_coach')->alias('mc')
                 ->join('fitness_member m', 'mc.member_id = m.id', 'LEFT')
                 ->whereIn('mc.coach_id', $coachIds)->whereNull('m.delete_time')
-                ->field('mc.coach_id, COUNT(*) AS cnt')
-                ->group('mc.coach_id')->select()->toArray();
-            foreach ($countRows as $row) {
-                $studentCounts[(int) $row['coach_id']] = (int) $row['cnt'];
+                ->field('mc.coach_id, m.name AS student_name')
+                ->order('mc.coach_id ASC, mc.id ASC')
+                ->select()->toArray();
+            foreach ($studentRows as $row) {
+                $name = trim((string) ($row['student_name'] ?? ''));
+                if ($name === '') {
+                    continue;
+                }
+                $studentNames[(int) $row['coach_id']][] = $name;
             }
         }
 
@@ -564,7 +625,7 @@ class FitnessCoachController extends BaseController
                 $row['mobile'] ?? '',
                 $row['store_name'] ?? '',
                 (int) $row['status'] === FitnessService::COACH_ACTIVE ? '在职' : '离职',
-                (int) ($studentCounts[$row['id']] ?? 0),
+                implode('、', $studentNames[$row['id']] ?? []) ?: '无',
                 $row['birth_date'] ?? '',
                 $row['create_time'] ?? '',
             ];
@@ -572,7 +633,7 @@ class FitnessCoachController extends BaseController
 
         return $this->success(FitnessExportService::payload(
             '教练列表_' . date('Ymd_His') . '.csv',
-            ['ID', '姓名', '手机号', '门店', '状态', '绑定学员数', '出生日期', '创建时间'],
+            ['ID', '姓名', '手机号', '门店', '状态', '绑定学员', '出生日期', '创建时间'],
             $data
         ));
     }
@@ -592,32 +653,19 @@ class FitnessCoachController extends BaseController
             ->order('p.id', 'desc')
             ->select()->toArray();
 
-        // 消课次数：按当前导出教练 + 会员 + 课程类型汇总消课记录
-        $memberIds = [];
-        $courseIds = [];
-        foreach ($rows as $row) {
-            $memberIds[(int) ($row['member_id'] ?? 0)] = true;
-            $courseIds[(int) ($row['course_id'] ?? 0)] = true;
-        }
-        $memberIds = array_keys(array_filter($memberIds));
-        $courseIds = array_keys(array_filter($courseIds));
+        // 消课次数：与门店绩效导出一致，按绩效唯一ID汇总；
+        // 原按「会员 + 课程」汇总会把同一数值赋给多条绩效，导致重复计数。
+        $ids = array_map('intval', array_column($rows, 'id'));
         $consumedMap = [];
-        if ($memberIds && $courseIds) {
-            $consumeRows = Db::name('fitness_lesson_consume')->alias('c')
-                ->join('fitness_booking b', 'c.booking_id = b.id')
-                ->where('b.coach_id', $id)
-                ->whereIn('c.member_id', $memberIds)
-                ->whereIn('c.course_id', $courseIds)
-                ->field('c.member_id, c.course_id, SUM(c.lessons) AS total')
-                ->group('c.member_id, c.course_id')
-                ->select()->toArray();
-            foreach ($consumeRows as $row) {
-                $key = (int) $row['member_id'] . ':' . (int) $row['course_id'];
-                $consumedMap[$key] = (int) $row['total'];
+        if ($ids) {
+            $usedRows = Db::name('fitness_lesson_consume')
+                ->whereIn('performance_id', $ids)
+                ->field('performance_id, SUM(lessons) AS total')
+                ->group('performance_id')->select()->toArray();
+            foreach ($usedRows as $row) {
+                $consumedMap[(int) $row['performance_id']] = (int) $row['total'];
             }
         }
-
-        $ids = array_map('intval', array_column($rows, 'id'));
         $reversalMap = [];
         if ($ids) {
             $reversalRows = Db::name('fitness_performance')
@@ -630,8 +678,6 @@ class FitnessCoachController extends BaseController
 
         $data = [];
         foreach ($rows as $row) {
-            $memberId = (int) ($row['member_id'] ?? 0);
-            $courseId = (int) ($row['course_id'] ?? 0);
             $recordId = (int) $row['id'];
             $isReversal = (int) ($row['reverse_of'] ?? 0) > 0 || (float) ($row['amount'] ?? 0) < 0;
             $status = $isReversal ? '冲销记录' : (isset($reversalMap[$recordId]) ? '已冲销' : '有效');
@@ -643,7 +689,7 @@ class FitnessCoachController extends BaseController
                 $row['perf_date'] ?? '',
                 $row['amount'] ?? 0,
                 $row['lessons'] ?? 0,
-                $consumedMap[$memberId . ':' . $courseId] ?? 0,
+                $consumedMap[$recordId] ?? 0,
                 $status,
                 $row['create_time'] ?? '',
             ];

@@ -1,8 +1,21 @@
 import { createElement } from 'react';
-import { Modal, Progress, Tag } from 'antd';
+import { Modal, Progress, Tag, message } from 'antd';
 import { CheckCircleFilled, CloseCircleFilled, DownloadOutlined } from '@ant-design/icons';
+import { exportTaskApi } from '../api';
 
 let exporting = false;
+
+// 轮询上限：500ms * 240 ≈ 2 分钟；到点后主动放弃并让服务端标记失败
+const POLL_INTERVAL_MS = 500;
+const POLL_TIMEOUT_MS = 120000;
+const POLL_MAX_TIMES = 240;
+
+const TASK_STATUS = {
+  WAITING: 0,
+  RUNNING: 1,
+  SUCCESS: 2,
+  FAILED: 3,
+};
 
 const THEME = {
   exporting: {
@@ -28,7 +41,7 @@ const THEME = {
   },
 };
 
-/** 把后端导出的文本/二进制内容组装成文件下载 */
+/** 把后端导出的文本/二进制内容组装成文件下载（兼容旧接口） */
 export function downloadExport(res, fallbackName = 'export.csv') {
   const { filename, mime, encoding, content } = res?.data || {};
 
@@ -65,10 +78,10 @@ function progressContent({ status, percent, tip, detail }) {
   const theme = THEME[status] || THEME.exporting;
   const title = status === 'success' ? '导出完成' : status === 'error' ? '导出失败' : '正在导出数据';
   const subtitle = status === 'success'
-    ? '文件已开始下载，点击「完成」关闭窗口'
+    ? '文件已生成，点击「完成」开始下载并关闭窗口'
     : status === 'error'
       ? '导出未完成，请稍后重试'
-      : '请保持当前页面开启，导出期间无需重复点击';
+      : '正在后台分批生成，完成后需点击「完成」关闭';
 
   return createElement(
     'div',
@@ -164,12 +177,38 @@ function progressContent({ status, percent, tip, detail }) {
   );
 }
 
+/** 用 Authorization 头携带 JWT（不进 URL），URL 只带短 TTL 下载票据 */
+async function triggerDownload(url, filename) {
+  const token = localStorage.getItem('zsk_token') || '';
+  const response = await fetch(url, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    credentials: 'same-origin',
+  });
+  if (!response.ok) {
+    throw new Error(`下载失败（HTTP ${response.status}），请重新发起导出`);
+  }
+  const contentType = response.headers.get('content-type') || '';
+  if (contentType.includes('application/json')) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.msg || '下载凭证无效或已过期，请重新发起导出');
+  }
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename || '导出文件.csv';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(objectUrl);
+}
+
 /**
- * 统一执行导出请求：全局锁 + 进度弹窗。
- * 后端导出接口一次性返回完整文件，所以进度条为前端模拟，请求完成后直接置为 100%。
- * 导出完成后弹窗不会自动关闭，必须由用户点击“完成”按钮关闭并释放锁。
+ * 统一执行导出请求：全局锁 + 真实进度弹窗。
+ * 新接口返回 task_id 时轮询服务端真实进度；完成后由用户点击“完成”触发文件直链下载。
+ * 旧接口直接返回文件内容时仍走一次性下载，保持兼容。
  * @param {() => Promise} task 发起导出请求的函数
- * @param {string} fallbackName 后端未返回文件名时使用的默认文件名
+ * @param {string} fallbackName 默认文件名
  * @param {{ successMessage?: string | ((res: any) => string) }} options
  */
 export async function runExport(task, fallbackName = 'export.csv', options = {}) {
@@ -177,8 +216,7 @@ export async function runExport(task, fallbackName = 'export.csv', options = {})
 
   exporting = true;
 
-  let percent = 0;
-  let timer = null;
+  let pollTimer = null;
   let finished = false;
 
   const modal = Modal.info({
@@ -188,7 +226,7 @@ export async function runExport(task, fallbackName = 'export.csv', options = {})
       status: 'exporting',
       percent: 0,
       tip: '正在准备导出，请稍候...',
-      detail: '导出过程中请勿关闭页面或重复点击',
+      detail: '正在创建导出任务',
     }),
     centered: true,
     width: 520,
@@ -201,29 +239,29 @@ export async function runExport(task, fallbackName = 'export.csv', options = {})
     okText: '完成',
     okButtonProps: { style: { display: 'none' } },
     afterClose: () => {
-      if (timer) clearInterval(timer);
+      if (pollTimer) clearTimeout(pollTimer);
       exporting = false;
     },
   });
 
-  timer = setInterval(() => {
-    if (finished) return;
-    percent = Math.min(percent + 6, 90);
-    modal.update({
-      content: progressContent({
-        status: 'exporting',
-        percent,
-        tip: '正在导出，请稍候...',
-        detail: '数据正在生成，完成后需点击「完成」关闭',
-      }),
-    });
-  }, 300);
+  const safeUpdate = (config) => {
+    try {
+      modal.update(config);
+    } catch (e) {
+      // 弹窗已被关闭时忽略
+    }
+  };
 
-  const finish = ({ status, ...config }) => {
+  const finish = ({ status, content, okText, onOk }) => {
     finished = true;
-    if (timer) clearInterval(timer);
-    modal.update({
-      ...config,
+    if (pollTimer) clearTimeout(pollTimer);
+    safeUpdate({
+      content,
+      okText,
+      // 失败时允许右上角关闭和点遮罩退出，afterClose 会释放全局锁
+      closable: status === 'error',
+      maskClosable: status === 'error',
+      keyboard: status === 'error',
       okButtonProps: {
         type: 'primary',
         shape: 'round',
@@ -240,30 +278,111 @@ export async function runExport(task, fallbackName = 'export.csv', options = {})
             : '0 8px 18px rgba(22, 119, 255, 0.28)',
         },
       },
+      onOk,
     });
   };
 
+  const markTaskFailed = (taskId) => {
+    try {
+      exportTaskApi.markFailed(taskId).catch(() => {});
+    } catch (e) {
+      // 通知服务端失败是尽力而为，本地仍按失败展示
+    }
+  };
+
+  const waitTask = (taskId) => new Promise((resolve, reject) => {
+    let stopped = false;
+    let polls = 0;
+    const startedAt = Date.now();
+
+    const poll = async () => {
+      if (stopped || finished) return;
+
+      polls += 1;
+      const timedOut = polls > POLL_MAX_TIMES || Date.now() - startedAt >= POLL_TIMEOUT_MS;
+      if (timedOut) {
+        stopped = true;
+        markTaskFailed(taskId);
+        reject(new Error('导出超时（超过 2 分钟），任务已取消，请缩小范围后重试'));
+        return;
+      }
+
+      try {
+        const res = await exportTaskApi.status(taskId);
+        const info = res?.data || {};
+        const percent = Number(info.percent || 0);
+        const tip = info.total
+          ? `正在导出，已完成 ${info.processed || 0} / ${info.total} 条`
+          : '正在准备导出，请稍候...';
+        safeUpdate({
+          content: progressContent({
+            status: 'exporting',
+            percent,
+            tip,
+            detail: '服务端正在分批生成文件，请勿重复点击',
+          }),
+        });
+
+        if (info.status === TASK_STATUS.SUCCESS) {
+          stopped = true;
+          resolve(info);
+          return;
+        }
+        if (info.status === TASK_STATUS.FAILED) {
+          stopped = true;
+          reject(new Error(info.error || '导出失败，请稍后重试'));
+          return;
+        }
+        pollTimer = setTimeout(poll, POLL_INTERVAL_MS);
+      } catch (error) {
+        stopped = true;
+        reject(error);
+      }
+    };
+    poll();
+  });
+
   try {
     const res = await task();
-    downloadExport(res, fallbackName);
+    const info = res?.data || {};
 
+    if (info.task_id) {
+      const taskInfo = await waitTask(info.task_id);
+      const { successMessage } = options;
+      const text = typeof successMessage === 'function'
+        ? successMessage(taskInfo)
+        : successMessage ?? `已导出 ${taskInfo.total ?? 0} 条记录`;
+
+      const fileName = taskInfo.filename || fallbackName;
+      const detail = [`文件：${fileName}`, `共 ${taskInfo.total ?? 0} 条记录`].join('  ·  ');
+      const url = exportTaskApi.fileUrl(info.task_id, taskInfo.download_token || info.download_token);
+
+      finish({
+        status: 'success',
+        content: progressContent({ status: 'success', percent: 100, tip: text || '导出完成', detail }),
+        okText: '完成',
+        onOk: () => {
+          triggerDownload(url, fileName).catch((error) => {
+            message.error(error?.message || '下载失败，请重新发起导出');
+          });
+        },
+      });
+      return taskInfo;
+    }
+
+    // 兼容旧接口：一次性返回文件内容
+    downloadExport(res, fallbackName);
     const { successMessage } = options;
     const text = typeof successMessage === 'function'
       ? successMessage(res)
       : successMessage ?? `已导出 ${res?.data?.count ?? 0} 条记录`;
-
-    const fileName = res?.data?.filename || fallbackName;
-    const count = res?.data?.count;
-    const detail = [`文件：${fileName}`];
-    if (count !== undefined) detail.push(`共 ${count} 条记录`);
-
     finish({
       status: 'success',
       content: progressContent({
         status: 'success',
         percent: 100,
-        tip: text || '导出完成，文件已开始下载',
-        detail: detail.join('  ·  '),
+        tip: text || '导出完成',
+        detail: `文件：${res?.data?.filename || fallbackName}`,
       }),
       okText: '完成',
     });
@@ -275,10 +394,12 @@ export async function runExport(task, fallbackName = 'export.csv', options = {})
         status: 'error',
         percent: 100,
         tip: '导出失败，请稍后重试',
-        detail: '请求未成功完成，错误详情已在页面提示中显示',
+        detail: error?.message || '请求未成功完成',
       }),
       okText: '关闭',
+      onOk: () => {},
     });
-    throw error;
+    // 不向调用方抛出：页面里的 runExport(...).catch 组合不会产生未捕获 Promise
+    return null;
   }
 }

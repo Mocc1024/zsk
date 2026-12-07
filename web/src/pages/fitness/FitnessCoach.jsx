@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Button, Card, DatePicker, Empty, Form, Input, InputNumber, Modal, Popconfirm, Select,
-  Space, Statistic, Table, Tag, Typography, Upload, message, Drawer, List, Transfer, Image,
+  Space, Spin, Statistic, Table, Tag, Typography, Upload, message, Drawer, List, Transfer, Image,
 } from 'antd';
 import { EditOutlined, PlusOutlined, SearchOutlined, InboxOutlined, UndoOutlined, ExportOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
-import { fitnessCoachApi, fitnessStoreApi, fitnessCourseApi, uploadApi, fitnessBookingApi } from '../../api';
+import { fitnessCoachApi, fitnessStoreApi, fitnessCourseApi, uploadApi, fitnessBookingApi, exportTaskApi } from '../../api';
 import { useAuth } from '../../store/AuthContext';
 import { CoverUpload } from '../../components/UploadFile';
 import { runExport } from '../../utils/export';
@@ -31,7 +31,9 @@ function CertificateUpload({ value = [], onChange }) {
             const res = await uploadApi.image(fd);
             onChange([...(value || []), res.data.url]);
             message.success('证书照片已上传');
-          } catch (e) { /* 拦截器已提示 */ }
+          } catch (e) {
+            // 错误提示已由请求拦截器统一处理
+          }
           finally { setUploading(false); }
           return false;
         }}
@@ -80,12 +82,17 @@ export default function FitnessCoach() {
   const [bindOpen, setBindOpen] = useState(false);
   const [bindCoach, setBindCoach] = useState(null);
   const [bindMode, setBindMode] = useState('store'); // store | students
+  const [bindSubmitting, setBindSubmitting] = useState(false);
+  const [bindLoading, setBindLoading] = useState(false);
   const [studentPool, setStudentPool] = useState([]);
   const [selectedStudents, setSelectedStudents] = useState([]);
 
   const [perfOpen, setPerfOpen] = useState(false);
   const [perfCoach, setPerfCoach] = useState(null);
   const [perfList, setPerfList] = useState([]);
+  const [perfTotal, setPerfTotal] = useState(0);
+  const [perfLoading, setPerfLoading] = useState(false);
+  const [perfSubmitting, setPerfSubmitting] = useState(false);
   const [perfDrawerOpen, setPerfDrawerOpen] = useState(false);
   const [perfStudents, setPerfStudents] = useState([]);
   const [perfCourses, setPerfCourses] = useState([]);
@@ -93,6 +100,8 @@ export default function FitnessCoach() {
   const [bookingCoach, setBookingCoach] = useState(null);
   const [bookingDrawerOpen, setBookingDrawerOpen] = useState(false);
   const [bookingRecords, setBookingRecords] = useState([]);
+  const [bookingTotal, setBookingTotal] = useState(0);
+  const [bookingLoading, setBookingLoading] = useState(false);
 
   const fetchList = useCallback(async () => {
     setLoading(true);
@@ -100,6 +109,8 @@ export default function FitnessCoach() {
       const res = await fitnessCoachApi.list(query);
       setList(res.data.list || []);
       setTotal(res.data.total || 0);
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
     } finally { setLoading(false); }
   }, [query]);
 
@@ -110,33 +121,53 @@ export default function FitnessCoach() {
     try {
       const res = await fitnessCoachApi.lessonDetail(record.id);
       setCoachLessonRows(res.data[type] || []);
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
     } finally {
       setCoachLessonLoading(false);
     }
   };
 
   useEffect(() => { fetchList(); }, [fetchList]);
-  useEffect(() => { fitnessStoreApi.options().then((r) => setStores(r.data || [])); }, []);
+  useEffect(() => { fitnessStoreApi.options().then((r) => setStores(r.data || [])).catch(() => {}); }, []);
 
   const fetchPerfList = useCallback(async (coachId) => {
-    const res = await fitnessCoachApi.performanceList(coachId, { limit: 200 });
-    setPerfList(res.data.list || []);
+    setPerfLoading(true);
+    try {
+      const res = await fitnessCoachApi.performanceList(coachId, { limit: 200 });
+      setPerfList(res.data.list || []);
+      setPerfTotal(Number(res.data.total || 0));
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
+    } finally {
+      setPerfLoading(false);
+    }
   }, []);
 
   const loadStudents = async (coachId = 0) => {
-    const res = await fitnessCoachApi.students({ keyword: '' });
-    const rows = res.data || [];
-    setStudentPool(rows.map((m) => {
-      const boundHere = (m.coach_ids || []).map(Number).includes(Number(coachId));
-      const remaining = Number(m.remaining_by_coach?.[coachId] ?? 0);
-      const locked = boundHere && remaining > 0;
-      return {
-        key: m.id,
-        disabled: locked,
-        title: `${m.name}（${m.mobile || '无手机号'}）${(m.coach_names || []).length ? ` · 已绑定：${m.coach_names.join('、')}` : ''}${locked ? ` · 剩余 ${remaining} 次，不可解绑` : ''}`,
-      };
-    }));
-    return rows;
+    setBindLoading(true);
+    try {
+      const res = await fitnessCoachApi.students({ keyword: '' });
+      const rows = res.data || [];
+      setStudentPool(rows.map((m) => {
+        const boundHere = (m.coach_ids || []).map(Number).includes(Number(coachId));
+        const remaining = Number(m.remaining_by_coach?.[coachId] ?? 0);
+        const locked = boundHere && remaining > 0;
+        const coachNames = Array.isArray(m.coach_names) ? m.coach_names : [];
+        return {
+          key: m.id,
+          disabled: locked,
+          title: `${m.name}（${m.mobile || '无手机号'}）${coachNames.length ? ` · 已绑定：${coachNames.join('、')}` : ''}${locked ? ` · 剩余 ${remaining} 次，不可解绑` : ''}`,
+        };
+      }));
+      return rows;
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
+      setStudentPool([]);
+      return [];
+    } finally {
+      setBindLoading(false);
+    }
   };
 
   const openCreate = () => {
@@ -148,20 +179,24 @@ export default function FitnessCoach() {
 
   const openEdit = async (record) => {
     setEditing(record);
-    const res = await fitnessCoachApi.detail(record.id);
-    const d = res.data;
-    form.setFieldsValue({
-      name: d.name, mobile: d.mobile, avatar: d.avatar,
-      birth_date: d.birth_date ? dayjs(d.birth_date) : null,
-      bio: d.bio, certificates: d.certificates || [],
-    });
-    setModalOpen(true);
+    try {
+      const res = await fitnessCoachApi.detail(record.id);
+      const d = res.data;
+      form.setFieldsValue({
+        name: d.name, mobile: d.mobile, avatar: d.avatar,
+        birth_date: d.birth_date ? dayjs(d.birth_date) : null,
+        bio: d.bio, certificates: d.certificates || [],
+      });
+      setModalOpen(true);
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
+    }
   };
 
   const handleSubmit = async () => {
-    const values = await form.validateFields();
     setSubmitting(true);
     try {
+      const values = await form.validateFields();
       const payload = {
         ...values,
         birth_date: values.birth_date ? values.birth_date.format('YYYY-MM-DD') : '',
@@ -172,9 +207,18 @@ export default function FitnessCoach() {
       } else {
         const res = await fitnessCoachApi.create(payload);
         message.success(res.msg || '加入成功');
+        if (res.data?.initial_password) {
+          Modal.success({
+            title: '初始登录密码',
+            content: `已为 ${values.name || '该教练'} 生成随机初始密码：${res.data.initial_password}。请保存并转告本人，关闭后不再显示。`,
+          });
+        }
       }
       setModalOpen(false);
       fetchList();
+    } catch (err) {
+      if (err?.errorFields) return;
+      // 错误提示已由请求拦截器统一处理
     } finally { setSubmitting(false); }
   };
 
@@ -184,88 +228,141 @@ export default function FitnessCoach() {
     bindForm.resetFields();
     if (mode === 'store') {
       bindForm.setFieldsValue({ store_id: record.store_id || undefined });
+      setBindOpen(true);
     } else {
       const rows = await loadStudents(record.id);
       const bound = (rows || []).filter((m) => (m.coach_ids || []).map(Number).includes(Number(record.id))).map((m) => m.id);
       bindForm.setFieldsValue({ member_ids: bound });
       setSelectedStudents(bound);
+      setBindOpen(true);
     }
-    setBindOpen(true);
   };
 
   const handleBind = async () => {
-    if (bindMode === 'store') {
+    setBindSubmitting(true);
+    try {
       const values = await bindForm.validateFields();
-      await fitnessCoachApi.bindStore(bindCoach.id, values.store_id);
-    } else {
-      const values = await bindForm.validateFields();
-      await fitnessCoachApi.bindStudents(bindCoach.id, values.member_ids || []);
+      if (bindMode === 'store') {
+        await fitnessCoachApi.bindStore(bindCoach.id, values.store_id);
+      } else {
+        await fitnessCoachApi.bindStudents(bindCoach.id, values.member_ids || []);
+      }
+      message.success('绑定成功');
+      setBindOpen(false);
+      fetchList();
+    } catch (err) {
+      if (err?.errorFields) return;
+      // 错误提示已由请求拦截器统一处理
+    } finally {
+      setBindSubmitting(false);
     }
-    message.success('绑定成功');
-    setBindOpen(false);
-    fetchList();
   };
 
   const openPerf = async (record) => {
     setPerfCoach(record);
     perfForm.resetFields();
     perfForm.setFieldsValue({ perf_date: dayjs() });
-    const [studentRes, courseRes] = await Promise.all([
-      fitnessCoachApi.boundStudents(record.id),
-      record.store_id ? fitnessCourseApi.options(record.store_id) : Promise.resolve({ data: [] }),
-    ]);
-    setPerfStudents(studentRes.data || []);
-    setPerfCourses(courseRes.data || []);
-    setPerfOpen(true);
+    setPerfLoading(true);
+    try {
+      const [studentRes, courseRes] = await Promise.all([
+        fitnessCoachApi.boundStudents(record.id),
+        record.store_id ? fitnessCourseApi.options(record.store_id) : Promise.resolve({ data: [] }),
+      ]);
+      setPerfStudents(studentRes.data || []);
+      setPerfCourses(courseRes.data || []);
+      setPerfOpen(true);
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
+    } finally {
+      setPerfLoading(false);
+    }
   };
 
   const handlePerf = async () => {
-    const values = await perfForm.validateFields();
-    const res = await fitnessCoachApi.performance(perfCoach.id, {
-      member_id: values.member_id,
-      course_id: values.course_id,
-      perf_date: values.perf_date.format(fmt),
-      amount: values.amount,
-      lessons: values.lessons,
-    });
-    message.success(res.msg || '保存成功');
-    setPerfOpen(false);
-    fetchPerfList(perfCoach.id);
+    setPerfSubmitting(true);
+    try {
+      const values = await perfForm.validateFields();
+      const res = await fitnessCoachApi.performance(perfCoach.id, {
+        member_id: values.member_id,
+        course_id: values.course_id,
+        perf_date: values.perf_date.format(fmt),
+        amount: values.amount,
+        lessons: values.lessons,
+      });
+      message.success(res.msg || '保存成功');
+      setPerfOpen(false);
+      fetchPerfList(perfCoach.id);
+    } catch (err) {
+      if (err?.errorFields) return;
+      // 错误提示已由请求拦截器统一处理
+    } finally {
+      setPerfSubmitting(false);
+    }
   };
 
   const handleResign = async (record) => {
-    const res = await fitnessCoachApi.resign(record.id);
-    message.success(res.msg || '离职办理成功');
-    fetchList();
+    try {
+      const res = await fitnessCoachApi.resign(record.id);
+      message.success(res.msg || '离职办理成功');
+      fetchList();
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
+    }
   };
 
   const handleRestore = async (id) => {
-    const res = await fitnessCoachApi.restore(id);
-    message.success(res.msg || '恢复成功');
-    fetchList();
+    try {
+      const res = await fitnessCoachApi.restore(id);
+      message.success(res.msg || '恢复成功');
+      fetchList();
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
+    }
   };
 
   const handleReverse = async (id) => {
-    const res = await fitnessCoachApi.performanceReverse(id);
-    message.success(res.msg || '已冲销');
-    fetchPerfList(perfCoach.id);
+    try {
+      const res = await fitnessCoachApi.performanceReverse(id);
+      message.success(res.msg || '已冲销');
+      fetchPerfList(perfCoach.id);
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
+    }
   };
 
   const handleExportPerf = () => {
     if (!perfCoach) return;
-    return runExport(() => fitnessCoachApi.performanceExport(perfCoach.id), '绩效记录.csv');
+    return runExport(
+      () => exportTaskApi.create({
+        type: 'fitness_coach_performance',
+        params: { id: perfCoach.id },
+        filename: '绩效记录.csv',
+      }),
+      '绩效记录.csv',
+    ).catch(() => {});
   };
 
   const handleExportList = () => {
     const params = { ...query };
     delete params.page;
     delete params.limit;
-    return runExport(() => fitnessCoachApi.exportList(params), '教练列表.csv');
+    return runExport(
+      () => exportTaskApi.create({ type: 'fitness_coach_list', params, filename: '教练列表.csv' }),
+      '教练列表.csv',
+    ).catch(() => {});
   };
 
   const fetchBookingList = async (coachId) => {
-    const res = await fitnessBookingApi.listByCoach(coachId, { limit: 200 });
-    setBookingRecords(res.data?.list || []);
+    setBookingLoading(true);
+    try {
+      const res = await fitnessBookingApi.listByCoach(coachId, { limit: 200 });
+      setBookingRecords(res.data?.list || []);
+      setBookingTotal(Number(res.data?.total || 0));
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
+    } finally {
+      setBookingLoading(false);
+    }
   };
 
   const openBookingDrawer = async (record) => {
@@ -275,17 +372,25 @@ export default function FitnessCoach() {
   };
 
   const handleBookingCancel = async (id) => {
-    const res = await fitnessBookingApi.cancel(id);
-    message.success(res.msg || '已取消预约');
-    if (bookingCoach) await fetchBookingList(bookingCoach.id);
+    try {
+      const res = await fitnessBookingApi.cancel(id);
+      message.success(res.msg || '已取消预约');
+      if (bookingCoach) await fetchBookingList(bookingCoach.id);
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
+    }
   };
 
   const handleExportBookings = () => {
     if (!bookingCoach) return;
     return runExport(
-      () => fitnessBookingApi.exportList(bookingCoach.id),
+      () => exportTaskApi.create({
+        type: 'fitness_booking',
+        params: { coach_id: bookingCoach.id },
+        filename: `约课记录_${bookingCoach.name}.csv`,
+      }),
       `约课记录_${bookingCoach.name}.csv`,
-    );
+    ).catch(() => {});
   };
 
   const groupedBookings = () => {
@@ -422,7 +527,7 @@ export default function FitnessCoach() {
         <Form form={form} layout="vertical" preserve={false}>
           <Form.Item name="name" label="姓名" rules={[{ required: true, message: '请输入姓名' }]}><Input /></Form.Item>
           <Form.Item name="mobile" label="手机号" rules={[{ required: true, message: '请输入手机号' }, { pattern: /^1\d{10}$/, message: '请输入 11 位手机号' }]}
-            extra={editing ? '修改手机号只影响档案，不影响前台登录' : '初始密码为手机号后 6 位'}>
+            extra={editing ? '修改手机号只影响档案，不影响前台登录' : '创建时将随机生成初始登录密码'}>
             <Input />
           </Form.Item>
           <Form.Item name="avatar" label="头像"><CoverUpload folder="fitness/avatar" /></Form.Item>
@@ -440,13 +545,20 @@ export default function FitnessCoach() {
       {/* 绑定门店 / 绑定学员 */}
       <Modal title={bindMode === 'store' ? '绑定门店' : '绑定学员'} open={bindOpen} onCancel={() => setBindOpen(false)}
         className={bindMode === 'students' ? 'resizable-bind-modal' : undefined}
-        onOk={handleBind} okText="保存" cancelText="取消" width={bindMode === 'store' ? 480 : 1080} destroyOnClose>
+        onOk={handleBind} confirmLoading={bindSubmitting} okText="保存" cancelText="取消" width={bindMode === 'store' ? 480 : 1080} destroyOnClose>
+        <Spin spinning={bindLoading}>
         <Form form={bindForm} layout="vertical" preserve={false}>
           {bindMode === 'store' ? (
             <Form.Item name="store_id" label="门店" rules={[{ required: true, message: '请选择门店' }]}>
               <Select placeholder="请选择门店" options={stores.map((s) => ({ label: s.name, value: s.id }))} />
             </Form.Item>
           ) : (
+            <>
+            {studentPool.length >= 200 && (
+              <Typography.Text type="warning" style={{ display: 'block', marginBottom: 8 }}>
+                仅显示前 200 条学员，更多学员请通过搜索缩小范围
+              </Typography.Text>
+            )}
             <Form.Item name="member_ids" label="学员列表（一个学员可绑定多个教练，允许选择已被其他教练绑定的学员）">
               <Transfer
                 dataSource={studentPool}
@@ -458,13 +570,15 @@ export default function FitnessCoach() {
                 showSearch
               />
             </Form.Item>
+            </>
           )}
         </Form>
+        </Spin>
       </Modal>
 
       {/* 新增绩效弹框（必填，单选学员） */}
       <Modal title="新增绩效" open={perfOpen} onCancel={() => setPerfOpen(false)}
-        onOk={handlePerf} okText="保存" cancelText="取消" width={520} destroyOnClose>
+        onOk={handlePerf} confirmLoading={perfSubmitting} okText="保存" cancelText="取消" width={520} destroyOnClose>
         <Form form={perfForm} layout="vertical" preserve={false}>
           <Form.Item name="perf_date" label="选择日期时间" rules={[{ required: true, message: '请选择日期时间' }]}>
             <DatePicker showTime format={fmt} style={{ width: '100%' }} />
@@ -472,14 +586,14 @@ export default function FitnessCoach() {
           <Form.Item name="member_id" label="选择学员（仅该教练名下已绑定学员）"
             extra={perfStudents.length === 0 ? '该教练暂未绑定学员，请先在「绑定学员」中绑定' : undefined}
             rules={[{ required: true, message: '请选择学员' }]}>
-            <Select placeholder="请选择学员" showSearch disabled={perfStudents.length === 0}
+            <Select placeholder="请选择学员" showSearch disabled={perfStudents.length === 0} loading={perfLoading}
               options={perfStudents.map((m) => ({ label: `${m.name}（${m.mobile || '无手机号'}）`, value: m.id }))} />
           </Form.Item>
           <Form.Item name="course_id" label="课程类型（该教练绑定门店）"
             extra={perfCourses.length === 0 ? '该门店暂未维护课程类型，请先在「门店管理 → 课程类型」中添加' : undefined}
             rules={[{ required: true, message: '请选择课程类型' }]}>
             <Select placeholder="请选择课程类型" showSearch optionFilterProp="label"
-              disabled={perfCourses.length === 0}
+              disabled={perfCourses.length === 0} loading={perfLoading}
               options={perfCourses.map((c) => ({ label: c.name, value: c.id }))} />
           </Form.Item>
           <Form.Item name="amount" label="金额" rules={[{ required: true, message: '请输入金额' }]}>
@@ -512,12 +626,18 @@ export default function FitnessCoach() {
         extra={hasPermission('fitness.coach.performance') && (
           <Button size="small" icon={<ExportOutlined />} onClick={handleExportPerf}>导出Excel</Button>
         )}>
+        {perfTotal > perfList.length && (
+          <Typography.Text type="warning" style={{ display: 'block', marginBottom: 12 }}>
+            仅显示前 200 条，完整数据请导出
+          </Typography.Text>
+        )}
         <List
+          loading={perfLoading}
           dataSource={perfList}
           locale={{ emptyText: '暂无绩效记录' }}
           renderItem={(item) => {
             const isReversal = Number(item.reverse_of || 0) > 0 || Number(item.amount) < 0;
-            const isReversed = Boolean(item.is_reversed);
+            const isReversed = item.is_reversed !== undefined ? Boolean(item.is_reversed) : isReversal;
             return (
               <List.Item
                 style={isReversed
@@ -553,6 +673,12 @@ export default function FitnessCoach() {
         extra={hasPermission('fitness.booking.list') && (
           <Button size="small" icon={<ExportOutlined />} onClick={handleExportBookings}>导出Excel</Button>
         )}>
+        {bookingTotal > bookingRecords.length && (
+          <Typography.Text type="warning" style={{ display: 'block', marginBottom: 12 }}>
+            仅显示前 200 条，完整数据请导出
+          </Typography.Text>
+        )}
+        <Spin spinning={bookingLoading} style={{ display: 'block', marginBottom: 8 }} />
         <div style={{ display: 'flex', gap: 32, marginBottom: 20, padding: '12px 16px', background: '#fafafa', borderRadius: 8 }}>
           <Statistic title="有预约" value={bookingRecords.filter((r) => !r.cancelled && !r.consumed).length} suffix="条"
             valueStyle={{ color: '#1677ff', fontSize: 22 }} />
@@ -570,7 +696,7 @@ export default function FitnessCoach() {
               <Typography.Text strong style={{ fontSize: 15 }}>{group.title}</Typography.Text>
               <Tag>{group.items.length} 条</Tag>
             </div>
-            <List dataSource={group.items} renderItem={(item) => {
+            <List dataSource={group.items} loading={bookingLoading} renderItem={(item) => {
               const start = String(item.start_time || '');
               const end = String(item.end_time || '');
               const minutes = dayjs(end).diff(dayjs(start), 'minute');

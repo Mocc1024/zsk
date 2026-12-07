@@ -6,6 +6,7 @@ namespace app\controller;
 use app\BaseController;
 use app\service\FitnessBookingService;
 use app\service\FitnessExportService;
+use app\service\FitnessService;
 use think\facade\Db;
 
 /**
@@ -26,8 +27,7 @@ class FitnessBookingController extends BaseController
         if ($coachId <= 0) {
             return $this->fail('请选择教练');
         }
-        $parts = explode('-', $date);
-        if (count($parts) !== 3 || !checkdate((int) $parts[1], (int) $parts[2], (int) $parts[0])) {
+        if (!FitnessService::isValidDate($date, 'Y-m-d')) {
             return $this->fail('请选择有效日期');
         }
         $coach = Db::name('fitness_coach')
@@ -67,11 +67,11 @@ class FitnessBookingController extends BaseController
     {
         $this->checkPermission('fitness.booking.list');
         $memberId = (int) $this->input('member_id', 0);
-        [, $limit] = $this->pageInfo();
+        [$page, $limit] = $this->pageInfo();
         if ($memberId <= 0) {
             return $this->fail('缺少会员ID');
         }
-        return $this->success(FitnessBookingService::listBy('member', $memberId, $limit));
+        return $this->success(FitnessBookingService::listBy('member', $memberId, $limit, $page));
     }
 
     /** 教练的预约记录（含已取消） */
@@ -79,11 +79,11 @@ class FitnessBookingController extends BaseController
     {
         $this->checkPermission('fitness.booking.list');
         $coachId = (int) $this->input('coach_id', 0);
-        [, $limit] = $this->pageInfo();
+        [$page, $limit] = $this->pageInfo();
         if ($coachId <= 0) {
             return $this->fail('缺少教练ID');
         }
-        return $this->success(FitnessBookingService::listBy('coach', $coachId, $limit));
+        return $this->success(FitnessBookingService::listBy('coach', $coachId, $limit, $page));
     }
 
     /** 取消预约（保留记录） */

@@ -12,7 +12,7 @@ use think\facade\Db;
  *   1. 会员必须已绑定教练、课时余额大于 0，且只能预约其绑定教练的时间段；
  *   2. 时间段由管理员选择起止时间（年月日 + 时分，秒固定为 00），结束必须晚于开始；
  *   3. 同一教练的有效预约时间段不能重叠，事务内锁教练行后检查以防止并发重复；
- *   4. 不限制会员可约数量与提前天数，仅禁止开始时间早于当前时间；
+ *   4. 不限制会员可约数量与提前天数，支持补录过去时间；仅校验同一天内结束晚于开始；
  *   5. 取消保留记录可查；已消课预约不可取消；预约创建仅校验余额不扣课时，取消未消课预约也不联动课时；
  *   6. 课程类型必须从该教练绑定门店的可用课程中选择，且会员在该教练名下该课程须有剩余次数；
  *      预约只校验不扣次数，消课时才扣，记录保存名称快照供消课与展示使用。
@@ -98,10 +98,6 @@ class FitnessBookingService
         if (substr($startTime, 0, 10) !== substr($endTime, 0, 10)) {
             return ['ok' => false, 'msg' => '预约时间段不能跨日，请在同一天内选择'];
         }
-        if (strtotime($startTime) < strtotime(date('Y-m-d H:i:00'))) {
-            return ['ok' => false, 'msg' => '开始时间不能早于当前时间'];
-        }
-
         $bind = self::checkBind($memberId, $coachId);
         if (!$bind['ok']) {
             return $bind;
@@ -125,11 +121,11 @@ class FitnessBookingService
                 Db::rollback();
                 return ['ok' => false, 'msg' => '该会员课时余额不足，无法预约，请先增加课时'];
             }
-            // 自动绑定一条最早可用绩效：未被预约/消课占用且仍有剩余课时
+            // 自动绑定一条仍有可预约次数的绩效（已按次数扣除消课和有效预约）
             $performance = FitnessCourseService::allocatePerformance($memberId, $coachId, $courseId);
             if (!$performance) {
                 Db::rollback();
-                return ['ok' => false, 'msg' => '该会员在该教练名下没有可预约的课程绩效（现有绩效可能已被预约或消课占用）'];
+                return ['ok' => false, 'msg' => '该会员在该教练名下暂无可预约的课程次数（现有绩效已全部预约或消课）'];
             }
             $overlap = Db::name(self::TABLE)
                 ->where('coach_id', $coachId)
@@ -194,8 +190,8 @@ class FitnessBookingService
         return ['ok' => true, 'msg' => '已取消预约'];
     }
 
-    /** 会员或教练的预约列表（含已取消记录） */
-    public static function listBy(string $type, int $targetId, int $limit): array
+    /** 会员或教练的预约列表（含已取消记录，支持分页） */
+    public static function listBy(string $type, int $targetId, int $limit, int $page = 1): array
     {
         $query = Db::name(self::TABLE)->alias('b')
             ->field('b.*, m.name AS member_name, c.name AS coach_name, lc.id AS consume_id')
@@ -212,7 +208,7 @@ class FitnessBookingService
         $list = $query->orderRaw('IF(b.delete_time IS NULL, 0, 1) ASC')
             ->orderRaw('IF(b.delete_time IS NULL, UNIX_TIMESTAMP(b.start_time), -UNIX_TIMESTAMP(b.start_time)) ASC')
             ->order('b.id', 'desc')
-            ->limit($limit)
+            ->page(max(1, $page), $limit)
             ->select()->toArray();
 
         foreach ($list as &$item) {

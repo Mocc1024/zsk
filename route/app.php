@@ -34,6 +34,14 @@ Route::group('api', function () {
         // 数据看板
         Route::get('dashboard', '\app\controller\DashboardController@index');
 
+        // 异步导出任务：创建 / 轮询进度 / 超时取消 / 流式下载
+        // 这几个接口不在 config/auth_route.php 映射固定权限：统一走登录中间件，
+        // 由 ExportTaskController 按导出 type 调用 checkPermission 做内部鉴权。
+        Route::post('export/task', '\app\controller\ExportTaskController@create');
+        Route::get('export/task/:id', '\app\controller\ExportTaskController@status');
+        Route::post('export/task/:id/fail', '\app\controller\ExportTaskController@markFailed');
+        Route::get('export/file/:id', '\app\controller\ExportTaskController@download');
+
         // 内容管理
         Route::get('content', '\app\controller\ContentController@index');
         Route::post('content', '\app\controller\ContentController@save');
@@ -173,9 +181,6 @@ Route::group('api', function () {
         // 门店管理
         Route::get('fitness/store/options', '\app\controller\FitnessStoreController@options');
         Route::get('fitness/store', '\app\controller\FitnessStoreController@index');
-        Route::get('fitness/store/export', '\app\controller\FitnessStoreController@export');
-        Route::get('fitness/store/:id/export-performance', '\app\controller\FitnessStoreController@exportPerformance');
-        Route::get('fitness/store/:id/export-card', '\app\controller\FitnessStoreController@exportCard');
         Route::post('fitness/store', '\app\controller\FitnessStoreController@save');
         Route::put('fitness/store/:id/restore', '\app\controller\FitnessStoreController@restore');
         Route::put('fitness/store/:id', '\app\controller\FitnessStoreController@update');
@@ -192,7 +197,6 @@ Route::group('api', function () {
         Route::get('fitness/coach/students', '\app\controller\FitnessCoachController@studentOptions');
         Route::post('fitness/coach/performance-reverse', '\app\controller\FitnessCoachController@performanceReverse');
         Route::get('fitness/coach', '\app\controller\FitnessCoachController@index');
-        Route::get('fitness/coach/export', '\app\controller\FitnessCoachController@export');
         Route::post('fitness/coach', '\app\controller\FitnessCoachController@save');
         Route::get('fitness/coach/:id/lesson-detail', '\app\controller\FitnessCoachController@lessonDetail');
         Route::get('fitness/coach/:id', '\app\controller\FitnessCoachController@read');
@@ -201,27 +205,22 @@ Route::group('api', function () {
         Route::put('fitness/coach/:id/students', '\app\controller\FitnessCoachController@bindStudents');
         Route::post('fitness/coach/:id/performance', '\app\controller\FitnessCoachController@performance');
         Route::get('fitness/coach/:id/performance', '\app\controller\FitnessCoachController@performanceList');
-        Route::get('fitness/coach/:id/performance/export', '\app\controller\FitnessCoachController@performanceExport');
         Route::get('fitness/coach/:id/bound-students', '\app\controller\FitnessCoachController@boundStudents');
         Route::post('fitness/coach/:id/resign', '\app\controller\FitnessCoachController@resign');
         Route::post('fitness/coach/:id/restore', '\app\controller\FitnessCoachController@restore');
 
         // 会员管理
         Route::get('fitness/member', '\app\controller\FitnessMemberController@index');
-        Route::get('fitness/member/export', '\app\controller\FitnessMemberController@export');
         Route::post('fitness/member', '\app\controller\FitnessMemberController@save');
         Route::get('fitness/member/:id', '\app\controller\FitnessMemberController@read');
         Route::get('fitness/member/:id/lesson-detail', '\app\controller\FitnessMemberController@lessonDetail');
-        Route::get('fitness/member/:id/lesson-detail/export', '\app\controller\FitnessMemberController@lessonDetailExport');
         Route::put('fitness/member/:id', '\app\controller\FitnessMemberController@update');
         Route::delete('fitness/member/:id', '\app\controller\FitnessMemberController@delete');
         Route::post('fitness/member/:id/restore', '\app\controller\FitnessMemberController@restore');
         Route::post('fitness/member/:id/consume', '\app\controller\FitnessMemberController@consume');
         Route::get('fitness/member/:id/consume', '\app\controller\FitnessMemberController@consumeList');
-        Route::get('fitness/member/:id/consume/export', '\app\controller\FitnessMemberController@consumeExport');
         Route::delete('fitness/member/consume/:id', '\app\controller\FitnessMemberController@consumeDelete');
         Route::get('fitness/member/:id/card', '\app\controller\FitnessMemberController@cardList');
-        Route::get('fitness/member/:id/card/export', '\app\controller\FitnessMemberController@cardExport');
         Route::post('fitness/member/:id/card', '\app\controller\FitnessMemberController@cardCreate');
         Route::post('fitness/member/card/reverse', '\app\controller\FitnessMemberController@cardReverse');
 
@@ -231,12 +230,10 @@ Route::group('api', function () {
         Route::get('fitness/booking/list-by-coach', '\app\controller\FitnessBookingController@listByCoach');
         Route::post('fitness/booking/create', '\app\controller\FitnessBookingController@create');
         Route::post('fitness/booking/cancel', '\app\controller\FitnessBookingController@cancel');
-        Route::get('fitness/booking/export', '\app\controller\FitnessBookingController@export');
 
         // 企业管理
         Route::get('fitness/enterprise/options', '\app\controller\FitnessEnterpriseController@options');
         Route::get('fitness/enterprise', '\app\controller\FitnessEnterpriseController@index');
-        Route::get('fitness/enterprise/export', '\app\controller\FitnessEnterpriseController@export');
         Route::post('fitness/enterprise', '\app\controller\FitnessEnterpriseController@save');
         Route::get('fitness/enterprise/:id', '\app\controller\FitnessEnterpriseController@read');
         Route::put('fitness/enterprise/:id', '\app\controller\FitnessEnterpriseController@update');

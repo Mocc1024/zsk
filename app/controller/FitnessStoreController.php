@@ -45,9 +45,15 @@ class FitnessStoreController extends BaseController
         $list  = $query->order('sort', 'desc')->order('id', 'asc')
             ->page($page, $limit)->select()->toArray();
 
+        // 一次批量聚合代替逐门店 storeStats（原实现每家门店 6+ 次查询）
+        $ids     = array_column($list, 'id');
+        $stats   = $ids ? FitnessService::storeStats(null, $ids) : [];
+        $statMap = [];
+        foreach ($stats as $stat) {
+            $statMap[(int) $stat['store_id']] = $stat;
+        }
         foreach ($list as &$item) {
-            $stats = FitnessService::storeStats((int) $item['id']);
-            $item['metrics'] = $stats[0] ?? null;
+            $item['metrics'] = $statMap[(int) $item['id']] ?? null;
         }
         unset($item);
 

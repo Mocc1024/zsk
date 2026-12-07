@@ -8,6 +8,7 @@ use app\service\FitnessCourseService;
 use app\service\FitnessExportService;
 use app\service\FitnessService;
 use think\facade\Db;
+use think\facade\Log;
 
 /**
  * 全民健身 - 会员（学员）管理
@@ -133,23 +134,37 @@ class FitnessMemberController extends BaseController
         if (!$check['ok']) {
             return $this->fail($check['msg']);
         }
+        $birthDate = trim((string) ($data['birth_date'] ?? ''));
+        if ($birthDate !== '' && !FitnessService::isValidDate($birthDate, 'Y-m-d')) {
+            return $this->fail('出生日期格式不正确');
+        }
         $storeId = (int) ($data['store_id'] ?? 0);
         if ($storeId <= 0 || !Db::name('fitness_store')->where('id', $storeId)->whereNull('delete_time')->find()) {
             return $this->fail('请选择有效门店');
         }
+        $enterpriseId = (int) ($data['enterprise_id'] ?? 0);
+        if ($enterpriseId > 0) {
+            $enterpriseStore = Db::name('fitness_enterprise')->where('id', $enterpriseId)->whereNull('delete_time')->value('store_id');
+            if (!$enterpriseStore) {
+                return $this->fail('所选企业不存在或已禁用');
+            }
+            if ((int) $enterpriseStore !== $storeId) {
+                return $this->fail('所选企业与绑定门店不一致，请先调整企业门店');
+            }
+        }
 
         Db::startTrans();
         try {
-            $userId = FitnessService::createFrontUser($mobile, $name, trim((string) ($data['avatar'] ?? '')));
+            $user = FitnessService::createFrontUser($mobile, $name, trim((string) ($data['avatar'] ?? '')));
             $id = Db::name('fitness_member')->insertGetId([
-                'user_id'       => $userId,
+                'user_id'       => $user['id'],
                 'name'          => $name,
                 'mobile'        => $mobile,
                 'avatar'        => trim((string) ($data['avatar'] ?? '')),
-                'birth_date'    => $data['birth_date'] ?: null,
+                'birth_date'    => $birthDate !== '' ? $birthDate : null,
                 'bio'           => trim((string) ($data['bio'] ?? '')),
                 'store_id'      => $storeId,
-                'enterprise_id' => (int) ($data['enterprise_id'] ?? 0),
+                'enterprise_id' => $enterpriseId,
                 'coach_id'      => 0,
                 'lesson_balance'=> 0,
                 'create_time'   => date('Y-m-d H:i:s'),
@@ -158,11 +173,15 @@ class FitnessMemberController extends BaseController
             Db::commit();
         } catch (\Throwable $e) {
             Db::rollback();
-            return $this->fail('新增失败：' . $e->getMessage());
+            Log::error('新增会员失败：' . $e->getMessage());
+            if (FitnessService::isDuplicateKeyException($e)) {
+                return $this->fail('该手机号已关联前台账号，不能重复创建档案');
+            }
+            return $this->fail('新增失败，请稍后重试');
         }
 
-        $this->log('fitness.member', 'create', '新增会员：' . $name . '（初始密码为手机号后6位）');
-        return $this->success(['id' => (int) $id], '新增成功，前台登录密码为手机号后 6 位');
+        $this->log('fitness.member', 'create', '新增会员：' . $name);
+        return $this->success(['id' => (int) $id, 'initial_password' => $user['password']], '新增成功');
     }
 
     /** 编辑资料（手机号仅改档案，不回写 zsk_user） */
@@ -191,20 +210,70 @@ class FitnessMemberController extends BaseController
             }
         }
 
+        if (array_key_exists('birth_date', $data)) {
+            $birthDate = trim((string) $data['birth_date']);
+            if ($birthDate !== '' && !FitnessService::isValidDate($birthDate, 'Y-m-d')) {
+                return $this->fail('出生日期格式不正确');
+            }
+        }
+
         $payload = ['update_time' => date('Y-m-d H:i:s')];
         foreach (['name', 'mobile', 'avatar', 'birth_date', 'bio', 'store_id', 'enterprise_id'] as $field) {
             if (!array_key_exists($field, $data)) {
                 continue;
             }
             if (in_array($field, ['birth_date'], true)) {
-                $payload[$field] = $data[$field] ?: null;
+                $payload[$field] = (($birthDate ?? '') !== '' ? $birthDate : null);
             } elseif (in_array($field, ['store_id', 'enterprise_id'], true)) {
                 $payload[$field] = (int) $data[$field];
             } else {
                 $payload[$field] = trim((string) $data[$field]);
             }
         }
-        Db::name('fitness_member')->where('id', $id)->update($payload);
+
+        // 仅改企业时也校验门店，避免新绑定关系跨门店漂移
+        if (array_key_exists('enterprise_id', $payload) && !array_key_exists('store_id', $payload)) {
+            $newEnterpriseId = (int) $payload['enterprise_id'];
+            if ($newEnterpriseId > 0) {
+                $enterpriseStore = Db::name('fitness_enterprise')->where('id', $newEnterpriseId)
+                    ->whereNull('delete_time')->value('store_id');
+                if (!$enterpriseStore || (int) $enterpriseStore !== (int) $row['store_id']) {
+                    return $this->fail('所选企业与绑定门店不一致，请先调整企业门店');
+                }
+            }
+        }
+
+        // 门店变更时校验既有绑定关系，避免学员/教练/企业门店静默漂移
+        if (array_key_exists('store_id', $payload)) {
+            $newStoreId = (int) $payload['store_id'];
+            if ($newStoreId <= 0 || !Db::name('fitness_store')->where('id', $newStoreId)->whereNull('delete_time')->find()) {
+                return $this->fail('请选择有效门店');
+            }
+            $coachNames = Db::name('fitness_coach')->alias('c')
+                ->join('fitness_member_coach mc', 'mc.coach_id = c.id')
+                ->where('mc.member_id', $id)->whereNull('c.delete_time')
+                ->where('c.store_id', '<>', $newStoreId)->column('c.name');
+            if ($coachNames) {
+                return $this->fail('已绑定教练的门店与目标门店不一致，请先调整绑定关系：' . implode('、', $coachNames));
+            }
+            $enterpriseId = (int) ($payload['enterprise_id'] ?? $row['enterprise_id']);
+            if ($enterpriseId > 0) {
+                $enterpriseStore = Db::name('fitness_enterprise')->where('id', $enterpriseId)->whereNull('delete_time')->value('store_id');
+                if (!$enterpriseStore || (int) $enterpriseStore !== $newStoreId) {
+                    return $this->fail('已绑定企业的门店与目标门店不一致，请先调整绑定关系');
+                }
+            }
+        }
+
+        try {
+            Db::name('fitness_member')->where('id', $id)->update($payload);
+        } catch (\Throwable $e) {
+            Log::error('编辑会员失败：' . $e->getMessage());
+            if (FitnessService::isDuplicateKeyException($e)) {
+                return $this->fail('该手机号已关联其他档案');
+            }
+            return $this->fail('保存失败，请稍后重试');
+        }
 
         $this->log('fitness.member', 'update', '编辑会员 #' . $id);
         return $this->success(null, '保存成功');
@@ -287,9 +356,30 @@ class FitnessMemberController extends BaseController
             ->where('c.member_id', $id);
         $total = (int) (clone $query)->count();
         $list  = $query->order('c.id', 'desc')->page($page, $limit)->select()->toArray();
+        $this->attachCardReversed($list);
         return $this->success([
             'list' => $list, 'total' => $total, 'page' => $page, 'pageSize' => $limit,
         ]);
+    }
+
+    /**
+     * 办卡记录冲销状态：自身冲销记录 / 负金额 / 被其它记录冲销，三者统一判定
+     */
+    private function attachCardReversed(array &$list): void
+    {
+        $reversedIds = [];
+        foreach ($list as $row) {
+            if ((int) ($row['reverse_of'] ?? 0) > 0) {
+                $reversedIds[(int) $row['reverse_of']] = true;
+            }
+        }
+        foreach ($list as &$row) {
+            $recordId = (int) $row['id'];
+            $row['is_reversed'] = (int) ($row['reverse_of'] ?? 0) > 0
+                || (float) ($row['amount'] ?? 0) < 0
+                || isset($reversedIds[$recordId]);
+        }
+        unset($row);
     }
 
     /** 会员卡管理：新增记录（金额归属学员门店） */
@@ -361,7 +451,8 @@ class FitnessMemberController extends BaseController
             Db::commit();
         } catch (\Throwable $e) {
             Db::rollback();
-            return $this->fail('删除失败：' . $e->getMessage());
+            Log::error('禁用会员失败：' . $e->getMessage());
+            return $this->fail('删除失败，请稍后重试');
         }
 
         $this->log('fitness.member', 'delete', '禁用会员 #' . $id . '：' . $row['name']);
@@ -389,7 +480,8 @@ class FitnessMemberController extends BaseController
             Db::commit();
         } catch (\Throwable $e) {
             Db::rollback();
-            return $this->fail('恢复失败：' . $e->getMessage());
+            Log::error('启用会员失败：' . $e->getMessage());
+            return $this->fail('恢复失败，请稍后重试');
         }
 
         $this->log('fitness.member', 'restore', '启用会员 #' . $id . '：' . $row['name']);
@@ -448,6 +540,7 @@ class FitnessMemberController extends BaseController
             ->order('c.id', 'desc')
             ->select()->toArray();
 
+        $this->attachCardReversed($rows);
         $data = [];
         foreach ($rows as $row) {
             $data[] = [
@@ -457,7 +550,7 @@ class FitnessMemberController extends BaseController
                 $row['start_date'] ?? '',
                 $row['end_date'] ?? '',
                 $row['amount'] ?? 0,
-                ((int) ($row['reverse_of'] ?? 0) > 0 || (float) ($row['amount'] ?? 0) < 0) ? '已冲销' : '有效',
+                $row['is_reversed'] ? '已冲销' : '有效',
                 $row['create_time'] ?? '',
             ];
         }

@@ -5,6 +5,7 @@ namespace app\service;
 
 use app\model\User;
 use think\facade\Db;
+use think\facade\Log;
 
 /**
  * 全民健身模块公共业务逻辑
@@ -71,17 +72,23 @@ class FitnessService
     }
 
     /**
-     * 用手机号创建前台账号（用户名=手机号，初始密码=手机号后6位）
+     * 用手机号创建前台账号（用户名=手机号，初始密码随机生成）
      *
      * User 模型的 setPasswordAttr 会自动 bcrypt 加密，这里传明文即可。
+     * 随机密码只在本次创建响应中返回一次，不写日志、不按手机号推导。
      *
-     * @return int 新建的 zsk_user.id
+     * @return array{id:int,password:string}
      */
-    public static function createFrontUser(string $mobile, string $name, string $avatar = ''): int
+    public static function createFrontUser(string $mobile, string $name, string $avatar = ''): array
     {
+        $alphabet = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789';
+        $password = '';
+        for ($i = 0; $i < 10; $i++) {
+            $password .= $alphabet[random_int(0, strlen($alphabet) - 1)];
+        }
         $user = new User();
         $user->username = $mobile;
-        $user->password = substr($mobile, -6);
+        $user->password = $password;
         $user->nickname = $name !== '' ? $name : $mobile;
         $user->avatar   = $avatar;
         $user->mobile   = $mobile;
@@ -89,7 +96,31 @@ class FitnessService
         $user->level    = 1;
         $user->save();
 
-        return (int) $user->getAttr('id');
+        return ['id' => (int) $user->getAttr('id'), 'password' => $password];
+    }
+
+    /**
+     * 严格日期校验：格式不匹配或日历上不存在均返回 false
+     *
+     * createFromFormat 会「溢出」非法日期（如 2 月 30 日变成 3 月 2 日），
+     * 因此必须再比对一次格式化结果，不能只看返回值是否为 false。
+     */
+    public static function isValidDate(string $value, string $format = 'Y-m-d'): bool
+    {
+        if ($value === '') {
+            return false;
+        }
+        $date = \DateTime::createFromFormat($format, $value);
+        return $date !== false && $date->format($format) === $value;
+    }
+
+    /** 是否为数据库唯一键冲突（并发下业务前置校验可能失效） */
+    public static function isDuplicateKeyException(\Throwable $e): bool
+    {
+        if ($e instanceof \think\db\exception\DbException && (int) $e->getCode() === 1062) {
+            return true;
+        }
+        return stripos($e->getMessage(), 'Duplicate entry') !== false;
     }
 
     /**
@@ -307,6 +338,9 @@ class FitnessService
         if ($perfDate === '') {
             return ['ok' => false, 'msg' => '请选择日期时间', 'id' => 0];
         }
+        if (!self::isValidDate($perfDate, 'Y-m-d H:i:s')) {
+            return ['ok' => false, 'msg' => '日期时间格式不正确', 'id' => 0];
+        }
 
         Db::startTrans();
         try {
@@ -327,7 +361,8 @@ class FitnessService
             return ['ok' => true, 'msg' => '绩效记录已保存', 'id' => (int) $id];
         } catch (\Throwable $e) {
             Db::rollback();
-            return ['ok' => false, 'msg' => '保存失败：' . $e->getMessage(), 'id' => 0];
+            Log::error('创建绩效失败：' . $e->getMessage());
+            return ['ok' => false, 'msg' => '保存失败，请稍后重试', 'id' => 0];
         }
     }
 
@@ -345,6 +380,11 @@ class FitnessService
         }
         if (empty($data['start_date']) || empty($data['end_date'])) {
             return ['ok' => false, 'msg' => '请选择有效期起止日期'];
+        }
+        if (!self::isValidDate((string) $data['card_date'], 'Y-m-d H:i:s')
+            || !self::isValidDate((string) $data['start_date'], 'Y-m-d')
+            || !self::isValidDate((string) $data['end_date'], 'Y-m-d')) {
+            return ['ok' => false, 'msg' => '日期格式不正确，请重新选择'];
         }
         if (strtotime($data['end_date']) < strtotime($data['start_date'])) {
             return ['ok' => false, 'msg' => '有效期结束日期不能早于开始日期'];
@@ -367,43 +407,66 @@ class FitnessService
      * 冲销流水记录（新增一条金额为负、课时为负的记录）
      *
      * 绩效冲销会扣回学员课时；若学员已消课导致余额不足则拒绝冲销。
+     * 存在性 / 状态 / 重复 / 余额校验全部放进事务，先锁会员行再锁流水行，
+     * 与「按预约消课」保持相同锁顺序，避免并发互相等待。重复冲销最终由
+     * reverse_key 生成列的唯一索引兜底（见 upgrade_fitness_hardening.sql）。
      */
     public static function reverseRecord(string $table, int $recordId): array
     {
         if (!in_array($table, [self::TABLE_CARD, self::TABLE_PERF], true)) {
             return ['ok' => false, 'msg' => '不支持冲销该记录'];
         }
-        $row = Db::name($table)->where('id', $recordId)->find();
-        if (!$row) {
+        if ($recordId <= 0) {
             return ['ok' => false, 'msg' => '记录不存在'];
         }
-        if ((int) $row['reverse_of'] > 0 || (float) $row['amount'] < 0) {
-            return ['ok' => false, 'msg' => '冲销记录不能再被冲销'];
-        }
-        if (Db::name($table)->where('reverse_of', $recordId)->find()) {
-            return ['ok' => false, 'msg' => '该记录已冲销过，请勿重复操作'];
-        }
-
-        $lessons = 0;
-        $memberId = (int) $row['member_id'];
-        if ($table === self::TABLE_PERF) {
-            // 按绩效唯一ID判断：已有未取消预约或消课记录的绩效不允许冲销
-            if (Db::name('fitness_booking')->where('performance_id', $recordId)->whereNull('delete_time')->find()) {
-                return ['ok' => false, 'msg' => '该绩效已有预约课程，不能冲销'];
-            }
-            if (Db::name('fitness_lesson_consume')->where('performance_id', $recordId)->find()) {
-                return ['ok' => false, 'msg' => '该绩效已有消课记录，不能冲销'];
-            }
-
-            $lessons = (int) $row['lessons'];
-            $balance = (int) Db::name('fitness_member')->where('id', $memberId)->value('lesson_balance');
-            if ($lessons > 0 && $balance < $lessons) {
-                return ['ok' => false, 'msg' => '该学员当前课时余额不足 ' . $lessons . ' 次，无法冲销此绩效'];
-            }
+        $brief = Db::name($table)->where('id', $recordId)->field('id,member_id')->find();
+        if (!$brief) {
+            return ['ok' => false, 'msg' => '记录不存在'];
         }
 
         Db::startTrans();
         try {
+            $memberId = (int) $brief['member_id'];
+            // 会员行 → 流水行：与 createConsumeByBooking / deleteConsume 的锁顺序一致
+            $member = Db::name('fitness_member')->where('id', $memberId)->lock(true)->find();
+            if (!$member) {
+                Db::rollback();
+                return ['ok' => false, 'msg' => '关联学员不存在或已删除'];
+            }
+            $row = Db::name($table)->where('id', $recordId)->lock(true)->find();
+            if (!$row) {
+                Db::rollback();
+                return ['ok' => false, 'msg' => '记录不存在'];
+            }
+            if ((int) $row['reverse_of'] > 0 || (float) $row['amount'] < 0) {
+                Db::rollback();
+                return ['ok' => false, 'msg' => '冲销记录不能再被冲销'];
+            }
+            if (Db::name($table)->where('reverse_of', $recordId)->find()) {
+                Db::rollback();
+                return ['ok' => false, 'msg' => '该记录已冲销过，请勿重复操作'];
+            }
+
+            $lessons = 0;
+            if ($table === self::TABLE_PERF) {
+                // 按绩效唯一ID判断：已有未取消预约或消课记录的绩效不允许冲销
+                if (Db::name('fitness_booking')->where('performance_id', $recordId)->whereNull('delete_time')->find()) {
+                    Db::rollback();
+                    return ['ok' => false, 'msg' => '该绩效已有预约课程，不能冲销'];
+                }
+                if (Db::name('fitness_lesson_consume')->where('performance_id', $recordId)->find()) {
+                    Db::rollback();
+                    return ['ok' => false, 'msg' => '该绩效已有消课记录，不能冲销'];
+                }
+
+                $lessons = (int) $row['lessons'];
+                $balance = (int) $member['lesson_balance'];
+                if ($lessons > 0 && $balance < $lessons) {
+                    Db::rollback();
+                    return ['ok' => false, 'msg' => '该学员当前课时余额不足 ' . $lessons . ' 次，无法冲销此绩效'];
+                }
+            }
+
             $payload = [
                 'member_id'   => $memberId,
                 'store_id'    => (int) $row['store_id'],
@@ -431,45 +494,11 @@ class FitnessService
             return ['ok' => true, 'msg' => '已冲销'];
         } catch (\Throwable $e) {
             Db::rollback();
-            return ['ok' => false, 'msg' => '冲销失败：' . $e->getMessage()];
-        }
-    }
-
-    /**
-     * 消课：校验余额后写记录并扣减课时（事务）
-     */
-    public static function createConsume(int $memberId, int $storeId, string $consumeDate, int $lessons, string $remark): array
-    {
-        $member = Db::name('fitness_member')->where('id', $memberId)->whereNull('delete_time')->find();
-        if (!$member) {
-            return ['ok' => false, 'msg' => '会员不存在或已删除'];
-        }
-        if ($lessons <= 0) {
-            return ['ok' => false, 'msg' => '消课次数必须为正整数'];
-        }
-        if ($consumeDate === '') {
-            return ['ok' => false, 'msg' => '请选择上课日期时间'];
-        }
-        if ((int) $member['lesson_balance'] < $lessons) {
-            return ['ok' => false, 'msg' => '课时余额不足，当前剩余 ' . $member['lesson_balance'] . ' 次'];
-        }
-
-        Db::startTrans();
-        try {
-            Db::name('fitness_lesson_consume')->insert([
-                'member_id'    => $memberId,
-                'store_id'     => $storeId,
-                'consume_date' => $consumeDate,
-                'lessons'      => $lessons,
-                'remark'       => $remark,
-                'create_time'  => date('Y-m-d H:i:s'),
-            ]);
-            self::changeLessons($memberId, -$lessons);
-            Db::commit();
-            return ['ok' => true, 'msg' => '消课成功'];
-        } catch (\Throwable $e) {
-            Db::rollback();
-            return ['ok' => false, 'msg' => '消课失败：' . $e->getMessage()];
+            Log::error('冲销记录失败：' . $e->getMessage());
+            $msg = self::isDuplicateKeyException($e)
+                ? '该记录已冲销过，请勿重复操作'
+                : '冲销失败，请稍后重试';
+            return ['ok' => false, 'msg' => $msg];
         }
     }
 
@@ -478,27 +507,36 @@ class FitnessService
      */
     public static function createConsumeByBooking(int $memberId, int $bookingId, string $remark): array
     {
-        $member = Db::name('fitness_member')->where('id', $memberId)->whereNull('delete_time')->find();
-        if (!$member) {
-            return ['ok' => false, 'msg' => '会员不存在或已删除'];
-        }
-        $booking = Db::name('fitness_booking')->where('id', $bookingId)->whereNull('delete_time')->find();
-        if (!$booking || (int) $booking['member_id'] !== $memberId) {
+        if ($bookingId <= 0) {
             return ['ok' => false, 'msg' => '所选预约记录不存在或不属于该会员'];
         }
-        if (Db::name('fitness_lesson_consume')->where('booking_id', $bookingId)->find()) {
-            return ['ok' => false, 'msg' => '该预约已消课，请勿重复操作'];
-        }
-        if ((int) $member['lesson_balance'] < 1) {
-            return ['ok' => false, 'msg' => '课时余额不足，当前剩余 ' . $member['lesson_balance'] . ' 次'];
-        }
-        $courseId = (int) ($booking['course_id'] ?? 0);
-        if ($courseId > 0 && FitnessCourseService::remaining($memberId, (int) $booking['coach_id'], $courseId) <= 0) {
-            return ['ok' => false, 'msg' => '该会员在该教练名下已无此课程剩余次数，无法消课，请先新增对应课程绩效'];
-        }
-
         Db::startTrans();
         try {
+            // 先锁会员行（与冲销同序），再锁预约行，保证余额与重复校验读到最新值
+            $member = Db::name('fitness_member')->where('id', $memberId)->whereNull('delete_time')->lock(true)->find();
+            if (!$member) {
+                Db::rollback();
+                return ['ok' => false, 'msg' => '会员不存在或已删除'];
+            }
+            $booking = Db::name('fitness_booking')->where('id', $bookingId)->lock(true)->find();
+            if (!$booking || !empty($booking['delete_time']) || (int) $booking['member_id'] !== $memberId) {
+                Db::rollback();
+                return ['ok' => false, 'msg' => '所选预约记录不存在或不属于该会员'];
+            }
+            if (Db::name('fitness_lesson_consume')->where('booking_id', $bookingId)->find()) {
+                Db::rollback();
+                return ['ok' => false, 'msg' => '该预约已消课，请勿重复操作'];
+            }
+            if ((int) $member['lesson_balance'] < 1) {
+                Db::rollback();
+                return ['ok' => false, 'msg' => '课时余额不足，当前剩余 ' . $member['lesson_balance'] . ' 次'];
+            }
+            $courseId = (int) ($booking['course_id'] ?? 0);
+            if ($courseId > 0 && FitnessCourseService::remaining($memberId, (int) $booking['coach_id'], $courseId) <= 0) {
+                Db::rollback();
+                return ['ok' => false, 'msg' => '该会员在该教练名下已无此课程剩余次数，无法消课，请先新增对应课程绩效'];
+            }
+
             Db::name('fitness_lesson_consume')->insert([
                 'member_id'    => $memberId,
                 'booking_id'   => $bookingId,
@@ -516,7 +554,11 @@ class FitnessService
             return ['ok' => true, 'msg' => '消课成功，已扣减 1 次课时'];
         } catch (\Throwable $e) {
             Db::rollback();
-            return ['ok' => false, 'msg' => '消课失败，请稍后重试'];
+            Log::error('按预约消课失败：' . $e->getMessage());
+            $msg = self::isDuplicateKeyException($e)
+                ? '该预约已消课，请勿重复操作'
+                : '消课失败，请稍后重试';
+            return ['ok' => false, 'msg' => $msg];
         }
     }
 
@@ -525,19 +567,34 @@ class FitnessService
      */
     public static function deleteConsume(int $recordId): array
     {
-        $row = Db::name('fitness_lesson_consume')->where('id', $recordId)->find();
-        if (!$row) {
+        if ($recordId <= 0) {
+            return ['ok' => false, 'msg' => '消课记录不存在'];
+        }
+        $brief = Db::name('fitness_lesson_consume')->where('id', $recordId)->field('id,member_id')->find();
+        if (!$brief) {
             return ['ok' => false, 'msg' => '消课记录不存在'];
         }
         Db::startTrans();
         try {
+            $memberId = (int) $brief['member_id'];
+            $member = Db::name('fitness_member')->where('id', $memberId)->whereNull('delete_time')->lock(true)->find();
+            if (!$member) {
+                Db::rollback();
+                return ['ok' => false, 'msg' => '会员不存在或已禁用，无法撤销'];
+            }
+            $row = Db::name('fitness_lesson_consume')->where('id', $recordId)->lock(true)->find();
+            if (!$row || (int) $row['lessons'] <= 0) {
+                Db::rollback();
+                return ['ok' => false, 'msg' => '消课记录不存在或状态不允许撤销'];
+            }
             Db::name('fitness_lesson_consume')->where('id', $recordId)->delete();
-            self::changeLessons((int) $row['member_id'], (int) $row['lessons']);
+            self::changeLessons($memberId, (int) $row['lessons']);
             Db::commit();
             return ['ok' => true, 'msg' => '已撤销并返还课时'];
         } catch (\Throwable $e) {
             Db::rollback();
-            return ['ok' => false, 'msg' => '撤销失败：' . $e->getMessage()];
+            Log::error('撤销消课失败：' . $e->getMessage());
+            return ['ok' => false, 'msg' => '撤销失败，请稍后重试'];
         }
     }
 
@@ -562,17 +619,25 @@ class FitnessService
      */
     public static function checkResign(int $coachId): array
     {
-        $memberIds = array_map('intval', Db::name('fitness_member_coach')->alias('mc')
+        $rows = Db::name('fitness_member_coach')->alias('mc')
             ->join('fitness_member m', 'mc.member_id = m.id', 'LEFT')
             ->where('mc.coach_id', $coachId)
             ->whereNull('m.delete_time')
-            ->column('mc.member_id'));
+            ->field('mc.member_id, m.name')
+            ->select()->toArray();
+
+        // 一次批量聚合代替逐学员 remainingTotal（原实现每名学员 2 次查询 + 1 次取姓名）
+        $pairs = [];
+        foreach ($rows as $row) {
+            $pairs[] = ['member_id' => (int) $row['member_id'], 'coach_id' => $coachId];
+        }
+        $totals = FitnessCourseService::remainingTotals($pairs);
 
         $blocked = [];
-        foreach ($memberIds as $memberId) {
-            if (FitnessCourseService::remainingTotal($memberId, $coachId) > 0) {
-                $name = Db::name('fitness_member')->where('id', $memberId)->value('name');
-                $blocked[] = $name ?: ('学员 #' . $memberId);
+        foreach ($rows as $row) {
+            $memberId = (int) $row['member_id'];
+            if (($totals[$memberId . ':' . $coachId] ?? 0) > 0) {
+                $blocked[] = $row['name'] ?: ('学员 #' . $memberId);
             }
         }
         if ($blocked) {

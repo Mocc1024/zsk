@@ -5,7 +5,9 @@ namespace app\controller;
 
 use app\BaseController;
 use app\service\FitnessCourseService;
+use app\service\FitnessService;
 use think\facade\Db;
+use think\facade\Log;
 
 /**
  * 全民健身 - 门店课程类型管理（在门店管理弹窗内维护）
@@ -18,6 +20,8 @@ class FitnessCourseController extends BaseController
      */
     public function options()
     {
+        $this->checkPermission('fitness.course.view');
+
         $storeId  = (int) $this->input('store_id', 0);
         $memberId = (int) $this->input('member_id', 0);
         $coachId  = (int) $this->input('coach_id', 0);
@@ -62,13 +66,21 @@ class FitnessCourseController extends BaseController
             return $this->fail($err);
         }
 
-        $id = Db::name(FitnessCourseService::TABLE)->insertGetId([
-            'store_id'    => $storeId,
-            'name'        => $name,
-            'sort'        => (int) ($data['sort'] ?? 0),
-            'create_time' => date('Y-m-d H:i:s'),
-            'update_time' => date('Y-m-d H:i:s'),
-        ]);
+        try {
+            $id = Db::name(FitnessCourseService::TABLE)->insertGetId([
+                'store_id'    => $storeId,
+                'name'        => $name,
+                'sort'        => (int) ($data['sort'] ?? 0),
+                'create_time' => date('Y-m-d H:i:s'),
+                'update_time' => date('Y-m-d H:i:s'),
+            ]);
+        } catch (\Throwable $e) {
+            Log::error('新增课程类型失败：' . $e->getMessage());
+            if (FitnessService::isDuplicateKeyException($e)) {
+                return $this->fail('该门店已存在同名课程类型');
+            }
+            return $this->fail('新增失败，请稍后重试');
+        }
 
         $this->log('fitness.course', 'create', '新增课程类型 #' . $id . '：' . $name);
         return $this->success(['id' => (int) $id], '新增成功');
@@ -97,10 +109,18 @@ class FitnessCourseController extends BaseController
             return $this->fail($err);
         }
 
-        Db::name(FitnessCourseService::TABLE)->where('id', $id)->update([
-            'name'        => $name,
-            'update_time' => date('Y-m-d H:i:s'),
-        ]);
+        try {
+            Db::name(FitnessCourseService::TABLE)->where('id', $id)->update([
+                'name'        => $name,
+                'update_time' => date('Y-m-d H:i:s'),
+            ]);
+        } catch (\Throwable $e) {
+            Log::error('编辑课程类型失败：' . $e->getMessage());
+            if (FitnessService::isDuplicateKeyException($e)) {
+                return $this->fail('该门店已存在同名课程类型');
+            }
+            return $this->fail('保存失败，请稍后重试');
+        }
 
         $this->log('fitness.course', 'update', '编辑课程类型 #' . $id . '：' . $name);
         return $this->success(null, '保存成功');

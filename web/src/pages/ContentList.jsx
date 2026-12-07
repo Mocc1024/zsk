@@ -30,7 +30,7 @@ import {
   ReloadOutlined,
   SearchOutlined,
 } from '@ant-design/icons';
-import { categoryApi, commentAuditApi, contentApi, tagApi } from '../api';
+import { categoryApi, commentAuditApi, contentApi, tagApi, exportTaskApi } from '../api';
 import { useAuth } from '../store/AuthContext';
 import { CONTENT_STATUS, contentStatusColor, contentStatusLabel } from '../utils/constants';
 import { runExport } from '../utils/export';
@@ -166,10 +166,23 @@ export default function ContentList() {
   /** 导出：统一走全局导出锁，防止重复点击 */
   const handleExport = (format) => {
     const ids = selectedRowKeys.length ? selectedRowKeys : undefined;
+    if (format === 'zip') {
+      return runExport(
+        () => contentApi.exportFile({ format, ids }),
+        '内容导出.zip',
+        { successMessage: (res) => res.msg || '导出成功' },
+      ).catch(() => {
+        // 错误提示已由请求拦截器统一处理
+      });
+    }
     return runExport(
-      () => contentApi.exportFile({ format, ids }),
-      `内容导出.${format === 'zip' ? 'zip' : 'csv'}`,
-      (res) => res.msg || '导出成功',
+      () => exportTaskApi.create({
+        type: 'content_csv',
+        params: { ids, format: 'csv' },
+        filename: '内容列表.csv',
+      }),
+      '内容列表.csv',
+      { successMessage: (res) => res.msg || '导出成功' },
     ).catch(() => {
       // 错误提示已由请求拦截器统一处理
     });

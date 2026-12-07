@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  Button, Card, Form, Input, Modal, Popconfirm, Select, Space, Table, Tag, Transfer,
+  Button, Card, Form, Input, Modal, Popconfirm, Select, Space, Spin, Table, Tag, Transfer,
   Typography, message,
 } from 'antd';
 import { EditOutlined, PlusOutlined, SearchOutlined, UndoOutlined, ExportOutlined } from '@ant-design/icons';
-import { fitnessEnterpriseApi, fitnessStoreApi, fitnessMemberApi } from '../../api';
+import { fitnessEnterpriseApi, fitnessStoreApi, fitnessMemberApi, exportTaskApi } from '../../api';
 import { useAuth } from '../../store/AuthContext';
 import { runExport } from '../../utils/export';
 
@@ -27,6 +27,9 @@ export default function FitnessEnterprise() {
 
   const [bindOpen, setBindOpen] = useState(false);
   const [bindEnterprise, setBindEnterprise] = useState(null);
+  const [bindSubmitting, setBindSubmitting] = useState(false);
+  const [bindLoading, setBindLoading] = useState(false);
+  const [bindStudentTotal, setBindStudentTotal] = useState(0);
   const [studentPool, setStudentPool] = useState([]);
   const [selectedStudents, setSelectedStudents] = useState([]);
 
@@ -36,11 +39,13 @@ export default function FitnessEnterprise() {
       const res = await fitnessEnterpriseApi.list(query);
       setList(res.data.list || []);
       setTotal(res.data.total || 0);
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
     } finally { setLoading(false); }
   }, [query]);
 
   useEffect(() => { fetchList(); }, [fetchList]);
-  useEffect(() => { fitnessStoreApi.options().then((r) => setStores(r.data || [])); }, []);
+  useEffect(() => { fitnessStoreApi.options().then((r) => setStores(r.data || [])).catch(() => {}); }, []);
 
   const openCreate = () => {
     setEditing(null);
@@ -51,19 +56,23 @@ export default function FitnessEnterprise() {
 
   const openEdit = async (record) => {
     setEditing(record);
-    const res = await fitnessEnterpriseApi.detail(record.id);
-    const d = res.data;
-    form.setFieldsValue({
-      name: d.name, intro: d.intro, guild_name: d.guild_name,
-      guild_intro: d.guild_intro, store_id: d.store_id,
-    });
-    setModalOpen(true);
+    try {
+      const res = await fitnessEnterpriseApi.detail(record.id);
+      const d = res.data;
+      form.setFieldsValue({
+        name: d.name, intro: d.intro, guild_name: d.guild_name,
+        guild_intro: d.guild_intro, store_id: d.store_id,
+      });
+      setModalOpen(true);
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
+    }
   };
 
   const handleSubmit = async () => {
-    const values = await form.validateFields();
     setSubmitting(true);
     try {
+      const values = await form.validateFields();
       if (editing) {
         await fitnessEnterpriseApi.update(editing.id, values);
         message.success('保存成功');
@@ -73,53 +82,83 @@ export default function FitnessEnterprise() {
       }
       setModalOpen(false);
       fetchList();
+    } catch (err) {
+      if (err?.errorFields) return;
+      // 错误提示已由请求拦截器统一处理
     } finally { setSubmitting(false); }
   };
 
   const handleDelete = async (id) => {
-    await fitnessEnterpriseApi.remove(id);
-    message.success('删除成功');
-    fetchList();
+    try {
+      await fitnessEnterpriseApi.remove(id);
+      message.success('删除成功');
+      fetchList();
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
+    }
   };
 
   const handleRestore = async (id) => {
-    await fitnessEnterpriseApi.restore(id);
-    message.success('恢复成功');
-    fetchList();
+    try {
+      await fitnessEnterpriseApi.restore(id);
+      message.success('恢复成功');
+      fetchList();
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
+    }
   };
 
   const handleExportList = () => {
     const params = { ...query };
     delete params.page;
     delete params.limit;
-    return runExport(() => fitnessEnterpriseApi.exportList(params), '企业列表.csv');
+    return runExport(
+      () => exportTaskApi.create({ type: 'fitness_enterprise_list', params, filename: '企业列表.csv' }),
+      '企业列表.csv',
+    ).catch(() => {});
   };
 
   const openBind = async (record) => {
     setBindEnterprise(record);
     bindForm.resetFields();
-    const poolRes = await fitnessMemberApi.list({ limit: 200 });
-    const rows = poolRes.data.list || [];
-    setStudentPool(rows.map((m) => {
-      const boundByOther = Number(m.enterprise_id) > 0 && Number(m.enterprise_id) !== Number(record.id);
-      return {
-        key: m.id,
-        title: `${m.name}（${m.mobile || '无手机号'}）${boundByOther ? ` · 已属${m.enterprise_name || '其他企业'}` : ''}`,
-        disabled: boundByOther,
-      };
-    }));
-    const bound = rows.filter((m) => Number(m.enterprise_id) === Number(record.id)).map((m) => m.id);
-    setSelectedStudents(bound);
-    bindForm.setFieldsValue({ member_ids: bound });
-    setBindOpen(true);
+    setBindLoading(true);
+    try {
+      const poolRes = await fitnessMemberApi.list({ limit: 200, deleted: 0 });
+      const rows = poolRes.data.list || [];
+      setBindStudentTotal(Number(poolRes.data.total || 0));
+      setStudentPool(rows.map((m) => {
+        const boundByOther = Number(m.enterprise_id) > 0 && Number(m.enterprise_id) !== Number(record.id);
+        return {
+          key: m.id,
+          title: `${m.name}（${m.mobile || '无手机号'}）${boundByOther ? ` · 已属${m.enterprise_name || '其他企业'}` : ''}`,
+          disabled: boundByOther,
+        };
+      }));
+      const bound = rows.filter((m) => Number(m.enterprise_id) === Number(record.id)).map((m) => m.id);
+      setSelectedStudents(bound);
+      bindForm.setFieldsValue({ member_ids: bound });
+      setBindOpen(true);
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
+    } finally {
+      setBindLoading(false);
+    }
   };
 
   const handleBind = async () => {
-    const values = await bindForm.validateFields();
-    await fitnessEnterpriseApi.bindStudents(bindEnterprise.id, values.member_ids || []);
-    message.success('绑定成功');
-    setBindOpen(false);
-    fetchList();
+    setBindSubmitting(true);
+    try {
+      const values = await bindForm.validateFields();
+      await fitnessEnterpriseApi.bindStudents(bindEnterprise.id, values.member_ids || []);
+      message.success('绑定成功');
+      setBindOpen(false);
+      fetchList();
+    } catch (err) {
+      if (err?.errorFields) return;
+      // 错误提示已由请求拦截器统一处理
+    } finally {
+      setBindSubmitting(false);
+    }
   };
 
   return (
@@ -213,8 +252,14 @@ export default function FitnessEnterprise() {
       </Modal>
 
       <Modal title={`绑定学员 - ${bindEnterprise?.name || ''}`} open={bindOpen} onCancel={() => setBindOpen(false)}
-        onOk={handleBind} okText="保存" cancelText="取消" width={860} destroyOnClose>
+        onOk={handleBind} confirmLoading={bindSubmitting} okText="保存" cancelText="取消" width={860} destroyOnClose>
+        <Spin spinning={bindLoading}>
         <Form form={bindForm} layout="vertical" preserve={false}>
+          {bindStudentTotal > studentPool.length && (
+            <Typography.Text type="warning" style={{ display: 'block', marginBottom: 8 }}>
+              仅显示前 200 条，完整数据请导出
+            </Typography.Text>
+          )}
           <Form.Item name="member_ids" label="学员列表（一个学员只能绑定一个企业）">
             <Transfer
               dataSource={studentPool}
@@ -227,6 +272,7 @@ export default function FitnessEnterprise() {
             />
           </Form.Item>
         </Form>
+        </Spin>
       </Modal>
     </div>
   );

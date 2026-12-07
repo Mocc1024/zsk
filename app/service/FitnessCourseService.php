@@ -90,7 +90,9 @@ class FitnessCourseService
     }
 
     /**
-     * 预约时自动分配一条可用绩效记录（最早创建、未被预约/消课占用、仍有剩余课时）
+     * 预约时自动分配一条仍有可预约次数的绩效记录。
+     * 可预约次数 = 绩效总次数 - 已消课次数 - 未消课有效预约次数。
+     * 按最早创建优先，避免同一条 10 次课绩效被 1 次预约占用后整条失效。
      *
      * @return array{id:int,remaining:int}|null
      */
@@ -100,6 +102,7 @@ class FitnessCourseService
             return null;
         }
 
+        // 行锁：预约创建在事务内调用，防止并发冲销在「检查可用」与「写入预约」之间插入冲销记录
         $rows = Db::name('fitness_performance')->alias('p')
             ->where('p.member_id', $memberId)
             ->where('p.coach_id', $coachId)
@@ -108,6 +111,7 @@ class FitnessCourseService
             ->where('p.amount', '>=', 0)
             ->field('p.id, p.lessons')
             ->order('p.id', 'asc')
+            ->lock(true)
             ->select()->toArray();
         if (!$rows) {
             return null;
@@ -116,8 +120,20 @@ class FitnessCourseService
         $ids = array_map(static function ($row) { return (int) $row['id']; }, $rows);
         $reversedIds = array_map('intval', Db::name('fitness_performance')
             ->whereIn('reverse_of', $ids)->column('reverse_of'));
-        $bookedIds = array_map('intval', Db::name('fitness_booking')
-            ->whereIn('performance_id', $ids)->whereNull('delete_time')->column('performance_id'));
+        // 只统计「未消课的有效预约」占用的次数：通过 LEFT JOIN fitness_lesson_consume
+        // 排除已消课预约，避免已消课次数被重复计算。
+        $bookedRows = Db::name('fitness_booking')->alias('b')
+            ->join('fitness_lesson_consume lc', 'lc.booking_id = b.id', 'LEFT')
+            ->whereIn('b.performance_id', $ids)
+            ->whereNull('b.delete_time')
+            ->whereNull('lc.id')
+            ->field('b.performance_id, COUNT(*) AS total')
+            ->group('b.performance_id')
+            ->select()->toArray();
+        $bookedMap = [];
+        foreach ($bookedRows as $row) {
+            $bookedMap[(int) $row['performance_id']] = (int) $row['total'];
+        }
         $usedRows = Db::name('fitness_lesson_consume')
             ->whereIn('performance_id', $ids)
             ->field('performance_id, SUM(lessons) AS total')
@@ -128,13 +144,12 @@ class FitnessCourseService
         }
 
         $reversed = array_flip($reversedIds);
-        $booked   = array_flip($bookedIds);
         foreach ($rows as $row) {
             $id = (int) $row['id'];
-            if (isset($reversed[$id]) || isset($booked[$id])) {
+            if (isset($reversed[$id])) {
                 continue;
             }
-            $remaining = (int) $row['lessons'] - ($usedMap[$id] ?? 0);
+            $remaining = (int) $row['lessons'] - ($usedMap[$id] ?? 0) - ($bookedMap[$id] ?? 0);
             if ($remaining > 0) {
                 return ['id' => $id, 'remaining' => $remaining];
             }
@@ -190,6 +205,55 @@ class FitnessCourseService
     }
 
     /**
+     * 某会员在多个教练名下的课程剩余次数（批量版 remainingMap）
+     *
+     * @param int[] $coachIds
+     * @return array<int,array<int,int>> coach_id => (course_id => remaining)
+     */
+    public static function remainingMapForCoaches(int $memberId, array $coachIds): array
+    {
+        $coachIds = array_values(array_unique(array_filter(array_map('intval', $coachIds))));
+        if ($memberId <= 0 || !$coachIds) {
+            return [];
+        }
+
+        $added = Db::name('fitness_performance')->alias('p')
+            ->where('p.member_id', $memberId)
+            ->whereIn('p.coach_id', $coachIds)
+            ->where('p.course_id', '>', 0)
+            ->field('p.coach_id, p.course_id, SUM(p.lessons) AS total')
+            ->group('p.coach_id, p.course_id')
+            ->select()->toArray();
+
+        $used = Db::name('fitness_lesson_consume')->alias('lc')
+            ->join('fitness_booking b', 'lc.booking_id = b.id')
+            ->where('lc.member_id', $memberId)
+            ->whereIn('b.coach_id', $coachIds)
+            ->where('lc.course_id', '>', 0)
+            ->field('b.coach_id, lc.course_id, SUM(lc.lessons) AS total')
+            ->group('b.coach_id, lc.course_id')
+            ->select()->toArray();
+
+        $map = [];
+        foreach ($added as $row) {
+            $coach = (int) $row['coach_id'];
+            $course = (int) $row['course_id'];
+            $map[$coach][$course] = ($map[$coach][$course] ?? 0) + (int) $row['total'];
+        }
+        foreach ($used as $row) {
+            $coach = (int) $row['coach_id'];
+            $course = (int) $row['course_id'];
+            $map[$coach][$course] = ($map[$coach][$course] ?? 0) - (int) $row['total'];
+        }
+        foreach ($map as $coach => $courses) {
+            foreach ($courses as $course => $remaining) {
+                $map[$coach][$course] = max(0, $remaining);
+            }
+        }
+        return $map;
+    }
+
+    /**
      * 教练课时明细：按课程类型拆分「已上」和「剩余」
      *
      * 已上 = 消课记录（归属取 booking.coach_id）
@@ -218,12 +282,16 @@ class FitnessCourseService
             ->group('c.course_id')
             ->select()->toArray();
 
+        // 课程类型名称只查一次；业务快照非空时优先用快照，空快照在此批量兜底
+        $typeNames = self::courseNames(array_merge(array_column($used, 'course_id'), array_column($added, 'course_id')));
+
         $doneMap = [];
         foreach ($used as $row) {
             $courseId = (int) $row['course_id'];
+            $snapshot = (string) ($row['course_name'] ?? '');
             $doneMap[$courseId] = [
                 'course_id'   => $courseId,
-                'course_name' => self::courseNameById($courseId, (string) ($row['course_name'] ?? '')),
+                'course_name' => $snapshot !== '' ? $snapshot : ($typeNames[$courseId] ?? '未命名课程'),
                 'count'       => (int) $row['total'],
             ];
         }
@@ -234,9 +302,10 @@ class FitnessCourseService
             if ($remaining <= 0) {
                 continue;
             }
+            $snapshot = (string) ($row['course_name'] ?? '');
             $remainingMap[$courseId] = [
                 'course_id'   => $courseId,
-                'course_name' => self::courseNameById($courseId, (string) ($row['course_name'] ?? '')),
+                'course_name' => $snapshot !== '' ? $snapshot : ($typeNames[$courseId] ?? '未命名课程'),
                 'count'       => $remaining,
             ];
         }
@@ -251,13 +320,19 @@ class FitnessCourseService
         return ['done' => $done, 'remaining' => $remaining];
     }
 
-    private static function courseNameById(int $courseId, string $snapshot = ''): string
+    /** 批量取课程类型名称：id => name，未找到的由调用方回退「未命名课程」 */
+    private static function courseNames(array $courseIds): array
     {
-        if ($snapshot !== '') {
-            return $snapshot;
+        $ids = array_values(array_unique(array_filter(array_map('intval', $courseIds))));
+        if (!$ids) {
+            return [];
         }
-        $name = Db::name(self::TABLE)->where('id', $courseId)->value('name');
-        return $name ? (string) $name : '未命名课程';
+        $rows = Db::name(self::TABLE)->whereIn('id', $ids)->field('id,name')->select()->toArray();
+        $map = [];
+        foreach ($rows as $row) {
+            $map[(int) $row['id']] = (string) $row['name'];
+        }
+        return $map;
     }
 
     /**
@@ -279,18 +354,51 @@ class FitnessCourseService
             ->field('c.id, c.name')
             ->select()->toArray();
 
+        // 一次聚合取全部「教练 + 课程」剩余，替代逐教练 remainingMap
+        $remain = self::remainingMapForCoaches($memberId, array_map('intval', array_column($coaches, 'id')));
+
+        $courseIds = [];
+        foreach ($remain as $courses) {
+            foreach ($courses as $courseId => $remaining) {
+                if ($remaining > 0) {
+                    $courseIds[] = (int) $courseId;
+                }
+            }
+        }
+        $typeNames = self::courseNames($courseIds);
+
+        // 业务快照一次取回（同一会员下按教练 + 课程取最新非空名称）
+        $snapshotMap = [];
+        if ($courseIds) {
+            $snapshotRows = Db::name('fitness_performance')
+                ->where('member_id', $memberId)
+                ->whereIn('course_id', array_values(array_unique($courseIds)))
+                ->where('course_name', '<>', '')
+                ->field('coach_id, course_id, course_name')
+                ->order('id', 'desc')
+                ->select()->toArray();
+            foreach ($snapshotRows as $snapshotRow) {
+                $key = (int) $snapshotRow['coach_id'] . ':' . (int) $snapshotRow['course_id'];
+                if (!isset($snapshotMap[$key])) {
+                    $snapshotMap[$key] = (string) $snapshotRow['course_name'];
+                }
+            }
+        }
+
         $rows = [];
         foreach ($coaches as $coach) {
             $coachId = (int) $coach['id'];
-            foreach (self::remainingMap($memberId, $coachId) as $courseId => $remaining) {
+            foreach ($remain[$coachId] ?? [] as $courseId => $remaining) {
                 if ($remaining <= 0) {
                     continue;
                 }
+                $courseId = (int) $courseId;
+                $key = $coachId . ':' . $courseId;
                 $rows[] = [
                     'coach_id'    => $coachId,
                     'coach_name'  => (string) ($coach['name'] ?? ''),
-                    'course_id'   => (int) $courseId,
-                    'course_name' => self::courseName($memberId, $coachId, (int) $courseId),
+                    'course_id'   => $courseId,
+                    'course_name' => $snapshotMap[$key] ?? ($typeNames[$courseId] ?? '未命名课程'),
                     'remaining'   => (int) $remaining,
                 ];
             }
@@ -307,20 +415,6 @@ class FitnessCourseService
             'total'   => array_sum(array_column($rows, 'remaining')),
             'balance' => (int) $member['lesson_balance'],
         ];
-    }
-
-    /** 课程名称：优先用业务记录快照，课程类型已删除也能追溯 */
-    private static function courseName(int $memberId, int $coachId, int $courseId): string
-    {
-        $snapshot = Db::name('fitness_performance')
-            ->where('member_id', $memberId)->where('coach_id', $coachId)->where('course_id', $courseId)
-            ->where('course_name', '<>', '')
-            ->order('id', 'desc')->value('course_name');
-        if ($snapshot) {
-            return (string) $snapshot;
-        }
-        $name = Db::name(self::TABLE)->where('id', $courseId)->value('name');
-        return $name ? (string) $name : '未命名课程';
     }
 
     /** 校验课程类型属于指定门店，返回业务记录所需快照 */

@@ -4,7 +4,7 @@ import {
   Select, Space, Statistic, Table, Tag, Typography, message,
 } from 'antd';
 import { EditOutlined, ExportOutlined, PlusOutlined, SearchOutlined, UndoOutlined } from '@ant-design/icons';
-import { fitnessStoreApi, fitnessCourseApi } from '../../api';
+import { fitnessStoreApi, fitnessCourseApi, exportTaskApi } from '../../api';
 import { useAuth } from '../../store/AuthContext';
 import { runExport } from '../../utils/export';
 
@@ -30,6 +30,7 @@ export default function FitnessStore() {
   const [courses, setCourses] = useState([]);
   const [courseEditing, setCourseEditing] = useState(null);
   const [courseLoading, setCourseLoading] = useState(false);
+  const [courseSubmitting, setCourseSubmitting] = useState(false);
 
   const fetchList = useCallback(async () => {
     setLoading(true);
@@ -39,6 +40,8 @@ export default function FitnessStore() {
       setList(rows);
       setTotal(res.data.total || 0);
       setCurrentId((prev) => (prev && rows.some((r) => r.id === prev) ? prev : rows[0]?.id ?? null));
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
     } finally {
       setLoading(false);
     }
@@ -66,9 +69,9 @@ export default function FitnessStore() {
   };
 
   const handleSubmit = async () => {
-    const values = await form.validateFields();
     setSubmitting(true);
     try {
+      const values = await form.validateFields();
       const payload = { ...values };
       if (editing) {
         await fitnessStoreApi.update(editing.id, payload);
@@ -79,31 +82,56 @@ export default function FitnessStore() {
       }
       setModalOpen(false);
       fetchList();
+    } catch (err) {
+      if (err?.errorFields) return;
+      // 错误提示已由请求拦截器统一处理
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleDelete = async (id) => {
-    await fitnessStoreApi.remove(id);
-    message.success('删除成功');
-    fetchList();
+    try {
+      await fitnessStoreApi.remove(id);
+      message.success('删除成功');
+      fetchList();
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
+    }
   };
 
   const handleRestore = async (id) => {
-    await fitnessStoreApi.restore(id);
-    message.success('恢复成功');
-    fetchList();
+    try {
+      await fitnessStoreApi.restore(id);
+      message.success('恢复成功');
+      fetchList();
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
+    }
   };
 
   const handleExportPerformance = () => {
     if (!currentId) return;
-    return runExport(() => fitnessStoreApi.exportPerformance(currentId), '门店绩效业绩.csv');
+    return runExport(
+      () => exportTaskApi.create({
+        type: 'fitness_store_performance',
+        params: { id: currentId },
+        filename: '门店绩效业绩.csv',
+      }),
+      '门店绩效业绩.csv',
+    ).catch(() => {});
   };
 
   const handleExportCard = () => {
     if (!currentId) return;
-    return runExport(() => fitnessStoreApi.exportCard(currentId), '门店会员卡业绩.csv');
+    return runExport(
+      () => exportTaskApi.create({
+        type: 'fitness_store_card',
+        params: { id: currentId },
+        filename: '门店会员卡业绩.csv',
+      }),
+      '门店会员卡业绩.csv',
+    ).catch(() => {});
   };
 
   const loadCourses = async (storeId) => {
@@ -111,6 +139,8 @@ export default function FitnessStore() {
     try {
       const res = await fitnessCourseApi.options(storeId);
       setCourses(res.data || []);
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
     } finally {
       setCourseLoading(false);
     }
@@ -125,17 +155,25 @@ export default function FitnessStore() {
   };
 
   const handleCourseSubmit = async () => {
-    const { name } = await courseForm.validateFields();
-    if (courseEditing) {
-      await fitnessCourseApi.update(courseEditing.id, { name });
-      message.success('保存成功');
-    } else {
-      await fitnessCourseApi.create({ store_id: courseStore.id, name });
-      message.success('新增成功');
+    setCourseSubmitting(true);
+    try {
+      const { name } = await courseForm.validateFields();
+      if (courseEditing) {
+        await fitnessCourseApi.update(courseEditing.id, { name });
+        message.success('保存成功');
+      } else {
+        await fitnessCourseApi.create({ store_id: courseStore.id, name });
+        message.success('新增成功');
+      }
+      setCourseEditing(null);
+      courseForm.resetFields();
+      loadCourses(courseStore.id);
+    } catch (err) {
+      if (err?.errorFields) return;
+      // 错误提示已由请求拦截器统一处理
+    } finally {
+      setCourseSubmitting(false);
     }
-    setCourseEditing(null);
-    courseForm.resetFields();
-    loadCourses(courseStore.id);
   };
 
   const startEditCourse = (record) => {
@@ -149,10 +187,14 @@ export default function FitnessStore() {
   };
 
   const handleCourseDelete = async (id) => {
-    await fitnessCourseApi.remove(id);
-    message.success('删除成功');
-    if (courseEditing?.id === id) cancelEditCourse();
-    loadCourses(courseStore.id);
+    try {
+      await fitnessCourseApi.remove(id);
+      message.success('删除成功');
+      if (courseEditing?.id === id) cancelEditCourse();
+      loadCourses(courseStore.id);
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
+    }
   };
 
   return (
@@ -169,13 +211,15 @@ export default function FitnessStore() {
           <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
             <Space>
               <span>当前门店概况</span>
-              <select
-                value={currentId ?? ''}
-                onChange={(e) => setCurrentId(Number(e.target.value))}
-                style={{ padding: '4px 8px', minWidth: 180, borderRadius: 6, border: '1px solid #d9d9d9' }}
-              >
-                {list.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select>
+              <Select
+                value={currentId ?? undefined}
+                onChange={(value) => setCurrentId(Number(value))}
+                placeholder="请选择门店"
+                showSearch
+                optionFilterProp="label"
+                style={{ minWidth: 180 }}
+                options={list.map((s) => ({ label: s.name, value: s.id }))}
+              />
             </Space>
             <Space>
               <Button size="small" icon={<ExportOutlined />} onClick={handleExportPerformance}>导出全部教练绩效</Button>
@@ -300,7 +344,7 @@ export default function FitnessStore() {
           </Form.Item>
           <Form.Item style={{ marginBottom: 0 }}>
             <Space>
-              <Button type="primary" htmlType="submit">{courseEditing ? '保存' : '添加'}</Button>
+              <Button type="primary" htmlType="submit" loading={courseSubmitting}>{courseEditing ? '保存' : '添加'}</Button>
               {courseEditing && <Button onClick={cancelEditCourse}>取消</Button>}
             </Space>
           </Form.Item>

@@ -6,6 +6,7 @@ namespace app\controller;
 use app\BaseController;
 use app\service\FitnessExportService;
 use think\facade\Db;
+use think\facade\Log;
 
 /**
  * 全民健身 - 企业管理
@@ -158,7 +159,8 @@ class FitnessEnterpriseController extends BaseController
             return $this->fail('学员列表格式不正确');
         }
         $memberIds = array_values(array_unique(array_filter(array_map('intval', $memberIds))));
-        if (!Db::name('fitness_enterprise')->where('id', $id)->whereNull('delete_time')->find()) {
+        $enterprise = Db::name('fitness_enterprise')->where('id', $id)->whereNull('delete_time')->find();
+        if (!$enterprise) {
             return $this->fail('企业不存在或已删除', 404);
         }
 
@@ -173,6 +175,14 @@ class FitnessEnterpriseController extends BaseController
             if ($conflicts) {
                 return $this->fail('以下学员已绑定其他企业，无法绑定：' . implode('、', $conflicts));
             }
+            // 学员门店必须与企业门店一致，避免改绑后归属漂移
+            $storeMismatch = Db::name('fitness_member')->whereIn('id', $memberIds)
+                ->whereNull('delete_time')
+                ->where('store_id', '<>', (int) $enterprise['store_id'])
+                ->column('name');
+            if ($storeMismatch) {
+                return $this->fail('以下学员与企业不在同一门店，不能绑定：' . implode('、', $storeMismatch));
+            }
         }
 
         Db::startTrans();
@@ -186,7 +196,8 @@ class FitnessEnterpriseController extends BaseController
             Db::commit();
         } catch (\Throwable $e) {
             Db::rollback();
-            return $this->fail('绑定失败：' . $e->getMessage());
+            Log::error('企业绑定学员失败：' . $e->getMessage());
+            return $this->fail('绑定失败，请稍后重试');
         }
 
         $this->log('fitness.enterprise', 'bind-students', '企业 #' . $id . ' 绑定 ' . count($memberIds) . ' 名学员');

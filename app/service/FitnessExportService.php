@@ -18,11 +18,9 @@ class FitnessExportService
     {
         $handle = fopen('php://temp', 'rb+');
         fwrite($handle, "\xEF\xBB\xBF");
-        fputcsv($handle, $headers);
+        fputcsv($handle, array_map([self::class, 'csvCell'], $headers));
         foreach ($rows as $row) {
-            fputcsv($handle, array_map(static function ($value) {
-                return is_scalar($value) ? (string) $value : '';
-            }, $row));
+            fputcsv($handle, array_map([self::class, 'csvCell'], $row));
         }
         rewind($handle);
         $csv = (string) stream_get_contents($handle);
@@ -41,5 +39,28 @@ class FitnessExportService
             'content'  => self::buildCsv($headers, $rows),
             'count'    => count($rows),
         ];
+    }
+
+    /**
+     * CSV 公式注入防护，与 ExportTaskService::csvCell 保持一致。
+     * 仅对字符串且首字符为 = + - @ Tab CR 的值加单引号；
+     * -12 / -12.50 这类纯数字负数保持原样。
+     */
+    private static function csvCell($value): string
+    {
+        if (!is_string($value)) {
+            return is_scalar($value) ? (string) $value : '';
+        }
+        if ($value === '') {
+            return '';
+        }
+        $first = $value[0];
+        if (!in_array($first, ['=', '+', '-', '@', "\t", "\r"], true)) {
+            return $value;
+        }
+        if (preg_match('/^-\d+(?:\.\d+)?$/', $value) === 1) {
+            return $value;
+        }
+        return "'" . $value;
     }
 }

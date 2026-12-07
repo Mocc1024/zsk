@@ -23,6 +23,16 @@ export const dashboardApi = {
   index: () => request.get('/dashboard'),
 };
 
+/** 异步导出任务 */
+export const exportTaskApi = {
+  create: (data) => request.post('/export/task', data),
+  status: (taskId) => request.get(`/export/task/${taskId}`),
+  // 轮询超时后让服务端把任务置为失败
+  markFailed: (taskId) => request.post(`/export/task/${taskId}/fail`),
+  // URL 只带一次性签发的短 TTL 下载票据；JWT 不进 URL，由 axios 拦截器放 Authorization 头
+  fileUrl: (taskId, downloadToken = '') => `${import.meta.env.VITE_API_BASE || '/api'}/export/file/${taskId}?download_token=${encodeURIComponent(downloadToken || '')}`,
+};
+
 /** 开放平台（应用管理，M3.1） */
 export const openAppApi = {
   list: (params) => request.get('/open-app', { params }),
@@ -199,9 +209,6 @@ export const fitnessStoreApi = {
   update: (id, data) => request.put(`/fitness/store/${id}`, data),
   restore: (id) => request.put(`/fitness/store/${id}/restore`),
   remove: (id) => request.delete(`/fitness/store/${id}`),
-  exportList: (params) => request.get('/fitness/store/export', { params }),
-  exportPerformance: (id) => request.get(`/fitness/store/${id}/export-performance`),
-  exportCard: (id) => request.get(`/fitness/store/${id}/export-card`),
 };
 
 /** 全民健身 - 门店课程类型 */
@@ -227,8 +234,6 @@ export const fitnessCoachApi = {
   boundStudents: (id) => request.get(`/fitness/coach/${id}/bound-students`),
   performanceList: (id, params) => request.get(`/fitness/coach/${id}/performance`, { params }),
   performanceReverse: (id) => request.post('/fitness/coach/performance-reverse', { id }),
-  performanceExport: (id) => request.get(`/fitness/coach/${id}/performance/export`),
-  exportList: (params) => request.get('/fitness/coach/export', { params }),
   resign: (id) => request.post(`/fitness/coach/${id}/resign`),
   restore: (id) => request.post(`/fitness/coach/${id}/restore`),
 };
@@ -238,7 +243,6 @@ export const fitnessMemberApi = {
   list: (params) => request.get('/fitness/member', { params }),
   detail: (id) => request.get(`/fitness/member/${id}`),
   lessonDetail: (id) => request.get(`/fitness/member/${id}/lesson-detail`),
-  lessonDetailExport: (id) => request.get(`/fitness/member/${id}/lesson-detail/export`),
   create: (data) => request.post('/fitness/member', data),
   update: (id, data) => request.put(`/fitness/member/${id}`, data),
   remove: (id) => request.delete(`/fitness/member/${id}`),
@@ -249,9 +253,6 @@ export const fitnessMemberApi = {
   cardList: (id, params) => request.get(`/fitness/member/${id}/card`, { params }),
   cardCreate: (id, data) => request.post(`/fitness/member/${id}/card`, data),
   cardReverse: (id) => request.post('/fitness/member/card/reverse', { id }),
-  consumeExport: (id) => request.get(`/fitness/member/${id}/consume/export`),
-  cardExport: (id) => request.get(`/fitness/member/${id}/card/export`),
-  exportList: (params) => request.get('/fitness/member/export', { params }),
 };
 
 /** 全民健身 - 预约课程 */
@@ -261,7 +262,6 @@ export const fitnessBookingApi = {
   listByMember: (memberId, params) => request.get('/fitness/booking/list-by-member', { params: { member_id: memberId, ...params } }),
   listByCoach: (coachId, params) => request.get('/fitness/booking/list-by-coach', { params: { coach_id: coachId, ...params } }),
   cancel: (id) => request.post('/fitness/booking/cancel', { id }),
-  exportList: (coachId) => request.get('/fitness/booking/export', { params: { coach_id: coachId } }),
 };
 
 /** 全民健身 - 企业管理 */
@@ -275,7 +275,6 @@ export const fitnessEnterpriseApi = {
   restore: (id) => request.post(`/fitness/enterprise/${id}/restore`),
   bindStudents: (id, memberIds) => request.put(`/fitness/enterprise/${id}/students`, { member_ids: memberIds }),
   boundStudents: (id) => request.get(`/fitness/enterprise/${id}/students`),
-  exportList: (params) => request.get('/fitness/enterprise/export', { params }),
 };
 
 /** 操作日志 */

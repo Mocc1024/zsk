@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Card, Col, Row, Segmented, Statistic, Table, Typography } from 'antd';
 import { ExportOutlined } from '@ant-design/icons';
-import { fitnessStatApi, fitnessStoreApi } from '../../api';
+import { fitnessStatApi, fitnessStoreApi, exportTaskApi } from '../../api';
 import { useAuth } from '../../store/AuthContext';
 import { runExport } from '../../utils/export';
 
@@ -23,6 +23,8 @@ export default function FitnessStat() {
     try {
       const res = await fitnessStatApi.list();
       setList(res.data.list || []);
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
     } finally {
       setLoading(false);
     }
@@ -30,7 +32,10 @@ export default function FitnessStat() {
 
   useEffect(() => { fetchList(); }, [fetchList]);
 
-  const handleExportStores = () => runExport(() => fitnessStoreApi.exportList(), '门店列表.csv');
+  const handleExportStores = () => runExport(
+    () => exportTaskApi.create({ type: 'fitness_store_list', params: {}, filename: '门店列表.csv' }),
+    '门店列表.csv',
+  ).catch(() => {});
 
   const totals = list.reduce(
     (acc, r) => {
