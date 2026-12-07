@@ -14,6 +14,17 @@ export default defineConfig({
     outDir: '../public/zsk-cms-7c4e',
     emptyOutDir: true,
     chunkSizeWarningLimit: 1500,
+    rollupOptions: {
+      output: {
+        // AuthProvider 与所有 useAuth 必须引用同一个 Context 实例，
+        // 否则生产分块会生成两份 AuthContext，导致登录页白屏。
+        manualChunks(id) {
+          if (id.includes('/src/store/AuthContext')) {
+            return 'auth-context';
+          }
+        },
+      },
+    },
   },
   server: {
     host: '0.0.0.0',

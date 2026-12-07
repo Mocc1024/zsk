@@ -57,7 +57,7 @@ class ExportRowProvider
             case 'fitness_coach_performance':
                 return ['记录ID', '会员', '门店', '课程类型', '绩效日期', '金额(元)', '课时(次)', '消课(次)', '状态', '录入时间'];
             case 'fitness_member_list':
-                return ['ID', '姓名', '手机号', '门店', '教练', '企业', '课时余额', '最晚卡到期', '状态', '创建时间'];
+                return ['ID', '姓名', '手机号', '门店', '教练', '企业', '课时余额', '最晚卡到期（按门店）', '状态', '创建时间'];
             case 'fitness_member_lesson_detail':
                 return ['教练', '课程类型', '剩余课时(次)'];
             case 'fitness_member_consume':
@@ -475,37 +475,14 @@ class ExportRowProvider
         return $query;
     }
 
-    /** 会员列表分片（最晚卡到期日与教练名仅查当前分片） */
+    /** 会员列表分片（最晚卡到期日按门店分别展示，仅查当前分片） */
     private static function memberListChunk(array $params, int $offset, int $limit): array
     {
         $rows = self::memberListQuery($params)
             ->order('m.id', 'desc')->limit($offset, $limit)->select()->toArray();
 
         $memberIds = array_column($rows, 'id');
-        $endMap = [];
-        if ($memberIds) {
-            $cards = Db::name('fitness_member_card')
-                ->whereIn('member_id', $memberIds)
-                ->field('id,member_id,end_date,amount,reverse_of')
-                ->select()->toArray();
-            $reversedIds = [];
-            foreach ($cards as $card) {
-                if ((int) $card['reverse_of'] > 0) {
-                    $reversedIds[(int) $card['reverse_of']] = true;
-                }
-            }
-            foreach ($cards as $card) {
-                $cardId = (int) $card['id'];
-                if ((int) $card['reverse_of'] > 0 || (float) $card['amount'] <= 0 || isset($reversedIds[$cardId])) {
-                    continue;
-                }
-                $mid = (int) $card['member_id'];
-                $end = (string) $card['end_date'];
-                if ($end !== '' && (!isset($endMap[$mid]) || strcmp($end, $endMap[$mid]) > 0)) {
-                    $endMap[$mid] = $end;
-                }
-            }
-        }
+        $endMap = FitnessService::memberCardExpiryByStore($memberIds);
         $coachMap = FitnessService::coachesOfMembers($memberIds);
 
         $data = [];

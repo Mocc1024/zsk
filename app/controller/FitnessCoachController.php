@@ -275,18 +275,6 @@ class FitnessCoachController extends BaseController
         if ($storeId <= 0 || !Db::name('fitness_store')->where('id', $storeId)->whereNull('delete_time')->find()) {
             return $this->fail('请选择有效门店');
         }
-        // 已绑定的学员必须属于目标门店，避免改绑后学员/教练门店漂移
-        $mismatch = Db::name('fitness_member')->alias('m')
-            ->join('fitness_member_coach mc', 'mc.member_id = m.id')
-            ->where('mc.coach_id', $id)->whereNull('m.delete_time')
-            ->where('m.store_id', '<>', $storeId)
-            ->column('m.name');
-        $legacy = Db::name('fitness_member')->where('coach_id', $id)->whereNull('delete_time')
-            ->where('store_id', '<>', $storeId)->column('name');
-        $mismatch = array_values(array_unique(array_filter(array_merge($mismatch, $legacy))));
-        if ($mismatch) {
-            return $this->fail('以下学员的门店与目标门店不一致，请先调整后再绑定：' . implode('、', $mismatch));
-        }
         Db::name('fitness_coach')->where('id', $id)->update([
             'store_id' => $storeId, 'update_time' => date('Y-m-d H:i:s'),
         ]);
@@ -316,16 +304,6 @@ class FitnessCoachController extends BaseController
             $invalid = array_diff($memberIds, $validIds);
             if ($invalid) {
                 return $this->fail('以下学员不存在或已禁用：' . implode('、', $invalid));
-            }
-            // 教练与学员必须同门店，避免跨门店绑定导致门店归属漂移
-            $storeMismatch = [];
-            foreach ($validRows as $row) {
-                if ((int) $row['store_id'] !== (int) $coach['store_id']) {
-                    $storeMismatch[] = $row['name'] ?: ('学员 #' . $row['id']);
-                }
-            }
-            if ($storeMismatch) {
-                return $this->fail('以下学员与教练不在同一门店，不能绑定：' . implode('、', $storeMismatch));
             }
         }
 

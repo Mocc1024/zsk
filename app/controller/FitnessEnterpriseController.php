@@ -175,14 +175,7 @@ class FitnessEnterpriseController extends BaseController
             if ($conflicts) {
                 return $this->fail('以下学员已绑定其他企业，无法绑定：' . implode('、', $conflicts));
             }
-            // 学员门店必须与企业门店一致，避免改绑后归属漂移
-            $storeMismatch = Db::name('fitness_member')->whereIn('id', $memberIds)
-                ->whereNull('delete_time')
-                ->where('store_id', '<>', (int) $enterprise['store_id'])
-                ->column('name');
-            if ($storeMismatch) {
-                return $this->fail('以下学员与企业不在同一门店，不能绑定：' . implode('、', $storeMismatch));
-            }
+            // 企业门店与学员门店各自独立，不要求一致
         }
 
         Db::startTrans();

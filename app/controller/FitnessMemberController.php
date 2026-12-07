@@ -144,12 +144,10 @@ class FitnessMemberController extends BaseController
         }
         $enterpriseId = (int) ($data['enterprise_id'] ?? 0);
         if ($enterpriseId > 0) {
-            $enterpriseStore = Db::name('fitness_enterprise')->where('id', $enterpriseId)->whereNull('delete_time')->value('store_id');
-            if (!$enterpriseStore) {
+            // 企业与会员门店各自独立，不要求一致
+            $enterprise = Db::name('fitness_enterprise')->where('id', $enterpriseId)->whereNull('delete_time')->field('id')->find();
+            if (!$enterprise) {
                 return $this->fail('所选企业不存在或已禁用');
-            }
-            if ((int) $enterpriseStore !== $storeId) {
-                return $this->fail('所选企业与绑定门店不一致，请先调整企业门店');
             }
         }
 
@@ -231,37 +229,20 @@ class FitnessMemberController extends BaseController
             }
         }
 
-        // 仅改企业时也校验门店，避免新绑定关系跨门店漂移
-        if (array_key_exists('enterprise_id', $payload) && !array_key_exists('store_id', $payload)) {
-            $newEnterpriseId = (int) $payload['enterprise_id'];
-            if ($newEnterpriseId > 0) {
-                $enterpriseStore = Db::name('fitness_enterprise')->where('id', $newEnterpriseId)
-                    ->whereNull('delete_time')->value('store_id');
-                if (!$enterpriseStore || (int) $enterpriseStore !== (int) $row['store_id']) {
-                    return $this->fail('所选企业与绑定门店不一致，请先调整企业门店');
-                }
+        // 企业存在性校验；企业与会员门店各自独立，不要求一致
+        if (array_key_exists('enterprise_id', $payload) && (int) $payload['enterprise_id'] > 0) {
+            $enterprise = Db::name('fitness_enterprise')->where('id', (int) $payload['enterprise_id'])
+                ->whereNull('delete_time')->field('id')->find();
+            if (!$enterprise) {
+                return $this->fail('所选企业不存在或已禁用');
             }
         }
 
-        // 门店变更时校验既有绑定关系，避免学员/教练/企业门店静默漂移
+        // 门店有效性校验；教练、企业与会员允许跨门店绑定，不做同店校验
         if (array_key_exists('store_id', $payload)) {
             $newStoreId = (int) $payload['store_id'];
             if ($newStoreId <= 0 || !Db::name('fitness_store')->where('id', $newStoreId)->whereNull('delete_time')->find()) {
                 return $this->fail('请选择有效门店');
-            }
-            $coachNames = Db::name('fitness_coach')->alias('c')
-                ->join('fitness_member_coach mc', 'mc.coach_id = c.id')
-                ->where('mc.member_id', $id)->whereNull('c.delete_time')
-                ->where('c.store_id', '<>', $newStoreId)->column('c.name');
-            if ($coachNames) {
-                return $this->fail('已绑定教练的门店与目标门店不一致，请先调整绑定关系：' . implode('、', $coachNames));
-            }
-            $enterpriseId = (int) ($payload['enterprise_id'] ?? $row['enterprise_id']);
-            if ($enterpriseId > 0) {
-                $enterpriseStore = Db::name('fitness_enterprise')->where('id', $enterpriseId)->whereNull('delete_time')->value('store_id');
-                if (!$enterpriseStore || (int) $enterpriseStore !== $newStoreId) {
-                    return $this->fail('已绑定企业的门店与目标门店不一致，请先调整绑定关系');
-                }
             }
         }
 
@@ -382,7 +363,7 @@ class FitnessMemberController extends BaseController
         unset($row);
     }
 
-    /** 会员卡管理：新增记录（金额归属学员门店） */
+    /** 会员卡管理：新增记录（业绩归办理门店） */
     public function cardCreate($id = 0)
     {
         $this->checkPermission('fitness.member.card');
@@ -393,10 +374,14 @@ class FitnessMemberController extends BaseController
         if (!$member) {
             return $this->fail('会员不存在或已禁用', 404);
         }
+        $storeId = (int) ($data['store_id'] ?? $member['store_id']);
+        if ($storeId <= 0 || !Db::name('fitness_store')->where('id', $storeId)->whereNull('delete_time')->find()) {
+            return $this->fail('请选择有效办理门店');
+        }
 
         $res = FitnessService::createCard([
             'member_id'  => $id,
-            'store_id'   => (int) $member['store_id'],
+            'store_id'   => $storeId,
             'card_date'  => trim((string) ($data['card_date'] ?? '')),
             'start_date' => trim((string) ($data['start_date'] ?? '')),
             'end_date'   => trim((string) ($data['end_date'] ?? '')),
@@ -614,39 +599,15 @@ class FitnessMemberController extends BaseController
 
         return $this->success(FitnessExportService::payload(
             '会员列表_' . date('Ymd_His') . '.csv',
-            ['ID', '姓名', '手机号', '门店', '教练', '企业', '课时余额', '最晚卡到期', '状态', '创建时间'],
+            ['ID', '姓名', '手机号', '门店', '教练', '企业', '课时余额', '最晚卡到期（按门店）', '状态', '创建时间'],
             $data
         ));
     }
 
-    /** 为会员列表补充最晚有效卡到期日（排除已冲销记录） */
+    /** 为会员列表补充最晚有效卡到期日（按门店分别展示，排除已冲销记录） */
     private function attachMaxCardEndDate(array &$list): void
     {
-        $memberIds = array_column($list, 'id');
-        $endMap    = [];
-        if ($memberIds) {
-            $cards = Db::name('fitness_member_card')
-                ->whereIn('member_id', $memberIds)
-                ->field('id,member_id,end_date,amount,reverse_of')
-                ->select()->toArray();
-            $reversedIds = [];
-            foreach ($cards as $card) {
-                if ((int) $card['reverse_of'] > 0) {
-                    $reversedIds[(int) $card['reverse_of']] = true;
-                }
-            }
-            foreach ($cards as $card) {
-                $cardId = (int) $card['id'];
-                if ((int) $card['reverse_of'] > 0 || (float) $card['amount'] <= 0 || isset($reversedIds[$cardId])) {
-                    continue;
-                }
-                $mid = (int) $card['member_id'];
-                $end = (string) $card['end_date'];
-                if ($end !== '' && (!isset($endMap[$mid]) || strcmp($end, $endMap[$mid]) > 0)) {
-                    $endMap[$mid] = $end;
-                }
-            }
-        }
+        $endMap = FitnessService::memberCardExpiryByStore(array_column($list, 'id'));
         foreach ($list as &$member) {
             $member['max_card_end_date'] = $endMap[(int) $member['id']] ?? null;
         }

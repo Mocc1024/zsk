@@ -404,6 +404,64 @@ class FitnessService
     }
 
     /**
+     * 会员最晚卡到期日（按门店分别展示，排除已冲销/负数记录）
+     *
+     * 会员可在多个门店办卡，业绩归办理门店；这里返回 member_id => "门店A 2027-01-01；门店B 2026-10-01"。
+     */
+    public static function memberCardExpiryByStore(array $memberIds): array
+    {
+        $memberIds = array_values(array_unique(array_filter(array_map('intval', $memberIds))));
+        if (!$memberIds) {
+            return [];
+        }
+
+        $cards = Db::name(self::TABLE_CARD)
+            ->whereIn('member_id', $memberIds)
+            ->field('id,member_id,store_id,end_date,amount,reverse_of')
+            ->select()->toArray();
+
+        $reversedIds = [];
+        foreach ($cards as $card) {
+            if ((int) $card['reverse_of'] > 0) {
+                $reversedIds[(int) $card['reverse_of']] = true;
+            }
+        }
+
+        $storeIds = array_values(array_unique(array_filter(array_map('intval', array_column($cards, 'store_id')))));
+        $storeNames = $storeIds
+            ? Db::name('fitness_store')->whereIn('id', $storeIds)->column('name', 'id')
+            : [];
+
+        $byStore = [];
+        foreach ($cards as $card) {
+            $cardId = (int) $card['id'];
+            if ((int) $card['reverse_of'] > 0 || (float) $card['amount'] <= 0 || isset($reversedIds[$cardId])) {
+                continue;
+            }
+            $end = substr((string) $card['end_date'], 0, 10);
+            if ($end === '') {
+                continue;
+            }
+            $memberId = (int) $card['member_id'];
+            $storeId = (int) $card['store_id'];
+            if (!isset($byStore[$memberId][$storeId]) || strcmp($end, $byStore[$memberId][$storeId]) > 0) {
+                $byStore[$memberId][$storeId] = $end;
+            }
+        }
+
+        $result = [];
+        foreach ($byStore as $memberId => $stores) {
+            ksort($stores, SORT_NUMERIC);
+            $parts = [];
+            foreach ($stores as $storeId => $end) {
+                $parts[] = ($storeNames[$storeId] ?? ('门店#' . $storeId)) . ' ' . $end;
+            }
+            $result[$memberId] = implode('；', $parts);
+        }
+        return $result;
+    }
+
+    /**
      * 冲销流水记录（新增一条金额为负、课时为负的记录）
      *
      * 绩效冲销会扣回学员课时；若学员已消课导致余额不足则拒绝冲销。
@@ -503,7 +561,8 @@ class FitnessService
     }
 
     /**
-     * 按预约记录消课：消课时间取当前时间，固定扣 1 次，同一预约只能消课一次（事务）
+     * 按预约记录消课：消课时间取当前时间，固定扣 1 次，同一预约只能消课一次（事务）。
+     * 消课门店取预约对应教练的门店；会员门店只影响会员卡业绩归属。
      */
     public static function createConsumeByBooking(int $memberId, int $bookingId, string $remark): array
     {
@@ -537,13 +596,24 @@ class FitnessService
                 return ['ok' => false, 'msg' => '该会员在该教练名下已无此课程剩余次数，无法消课，请先新增对应课程绩效'];
             }
 
+            // 消课归属教练门店：优先取当前教练门店，教练档案缺失时回退到绩效快照门店
+            $coachStoreId = (int) Db::name('fitness_coach')->where('id', (int) $booking['coach_id'])->value('store_id');
+            if ($coachStoreId <= 0 && (int) ($booking['performance_id'] ?? 0) > 0) {
+                $coachStoreId = (int) Db::name('fitness_performance')
+                    ->where('id', (int) $booking['performance_id'])->value('store_id');
+            }
+            if ($coachStoreId <= 0) {
+                Db::rollback();
+                return ['ok' => false, 'msg' => '教练门店不存在，无法消课'];
+            }
+
             Db::name('fitness_lesson_consume')->insert([
                 'member_id'    => $memberId,
                 'booking_id'   => $bookingId,
                 'course_id'      => $courseId,
                 'course_name'    => (string) ($booking['course_name'] ?? ''),
                 'performance_id' => (int) ($booking['performance_id'] ?? 0),
-                'store_id'     => (int) $member['store_id'],
+                'store_id'     => $coachStoreId,
                 'consume_date' => date('Y-m-d H:i:s'),
                 'lessons'      => 1,
                 'remark'       => mb_substr(trim($remark), 0, 200),

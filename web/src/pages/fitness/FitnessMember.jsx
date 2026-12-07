@@ -244,7 +244,10 @@ export default function FitnessMember() {
   const openCard = (record) => {
     setActiveMember(record);
     cardForm.resetFields();
-    cardForm.setFieldsValue({ card_date: dayjs() });
+    cardForm.setFieldsValue({
+      card_date: dayjs(),
+      store_id: Number(searchForm.getFieldValue('store_id')) || record.store_id || undefined,
+    });
     setCardOpen(true);
   };
 
@@ -253,6 +256,7 @@ export default function FitnessMember() {
     try {
       const values = await cardForm.validateFields();
       const res = await fitnessMemberApi.cardCreate(activeMember.id, {
+        store_id: values.store_id,
         card_date: values.card_date.format(fmt),
         start_date: values.start_date.format('YYYY-MM-DD'),
         end_date: values.end_date.format('YYYY-MM-DD'),
@@ -526,13 +530,19 @@ export default function FitnessMember() {
               ),
             },
             {
-              title: '最晚卡到期', dataIndex: 'max_card_end_date', width: 120,
+              title: '最晚卡到期（按门店）', dataIndex: 'max_card_end_date', width: 220,
               render: (v) => {
                 if (!v) return <span style={{ color: '#999' }}>—</span>;
-                const end = String(v).slice(0, 10);
                 const now = new Date();
                 const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-                return <span style={{ color: end < today ? '#cf1322' : undefined }}>{v}</span>;
+                return (
+                  <div>
+                    {String(v).split('；').filter(Boolean).map((part) => {
+                      const end = part.slice(-10);
+                      return <div key={part} style={{ color: end < today ? '#cf1322' : undefined }}>{part}</div>;
+                    })}
+                  </div>
+                );
               },
             },
             {
@@ -626,6 +636,9 @@ export default function FitnessMember() {
       <Modal title={`会员卡管理 - ${activeMember?.name || ''}`} open={cardOpen} onCancel={() => setCardOpen(false)}
         onOk={handleCard} confirmLoading={cardSubmitting} okText="保存" cancelText="取消" width={520} destroyOnClose>
         <Form form={cardForm} layout="vertical" preserve={false}>
+          <Form.Item name="store_id" label="办理门店" rules={[{ required: true, message: '请选择办理门店' }]}>
+            <Select placeholder="请选择办理门店" options={stores.map((s) => ({ label: s.name, value: s.id }))} />
+          </Form.Item>
           <Form.Item name="card_date" label="办理时间" rules={[{ required: true, message: '请选择办理时间' }]}>
             <DatePicker showTime format={fmt} style={{ width: '100%' }} />
           </Form.Item>

@@ -106,7 +106,7 @@ CREATE TABLE IF NOT EXISTS `zsk_fitness_enterprise` (
 CREATE TABLE IF NOT EXISTS `zsk_fitness_member_card` (
   `id`          int(10) unsigned NOT NULL AUTO_INCREMENT COMMENT '主键',
   `member_id`   int(10) unsigned NOT NULL DEFAULT 0 COMMENT '会员ID',
-  `store_id`    int(10) unsigned NOT NULL DEFAULT 0 COMMENT '办理时学员绑定门店ID（业绩归属快照）',
+  `store_id`    int(10) unsigned NOT NULL DEFAULT 0 COMMENT '办理时选择门店ID（业绩归属快照）',
   `card_date`   datetime DEFAULT NULL COMMENT '选择日期（精确到秒，业绩归属日期）',
   `start_date`  date DEFAULT NULL COMMENT '有效期开始日期',
   `end_date`    date DEFAULT NULL COMMENT '有效期结束日期',
@@ -142,7 +142,7 @@ CREATE TABLE IF NOT EXISTS `zsk_fitness_lesson_consume` (
   `id`           int(10) unsigned NOT NULL AUTO_INCREMENT COMMENT '主键',
   `member_id`    int(10) unsigned NOT NULL DEFAULT 0 COMMENT '会员ID',
   `booking_id`   int(10) unsigned DEFAULT NULL COMMENT '关联预约ID，NULL=旧手工消课记录',
-  `store_id`     int(10) unsigned NOT NULL DEFAULT 0 COMMENT '消课时会员绑定门店ID（已上课时归属快照）',
+  `store_id`     int(10) unsigned NOT NULL DEFAULT 0 COMMENT '消课时教练门店ID（已上课时归属快照）',
   `consume_date` datetime DEFAULT NULL COMMENT '上课日期时间（精确到秒）',
   `lessons`      int(10) NOT NULL DEFAULT 0 COMMENT '本次消耗课时次数',
   `remark`       varchar(255) NOT NULL DEFAULT '' COMMENT '备注',
