@@ -237,12 +237,25 @@ class FitnessCoachController extends BaseController
             }
         }
 
+        if (array_key_exists('store_id', $data)) {
+            $storeId = (int) $data['store_id'];
+            if ($storeId <= 0 || !Db::name('fitness_store')->where('id', $storeId)->whereNull('delete_time')->find()) {
+                return $this->fail('请选择有效门店');
+            }
+            $old = is_array($row) ? $row : $row->toArray();
+            $this->checkFieldChange($data, $old, 'store_id', 'fitness.coach.bind-store', '绑定门店');
+        }
+
         $payload = ['update_time' => date('Y-m-d H:i:s')];
-        foreach (['name', 'mobile', 'avatar', 'birth_date', 'bio'] as $field) {
+        foreach (['name', 'mobile', 'avatar', 'birth_date', 'bio', 'store_id'] as $field) {
             if (array_key_exists($field, $data)) {
-                $payload[$field] = in_array($field, ['birth_date'], true)
-                    ? (($birthDate ?? '') !== '' ? $birthDate : null)
-                    : trim((string) $data[$field]);
+                if ($field === 'birth_date') {
+                    $payload[$field] = (($birthDate ?? '') !== '' ? $birthDate : null);
+                } elseif ($field === 'store_id') {
+                    $payload[$field] = (int) $data[$field];
+                } else {
+                    $payload[$field] = trim((string) $data[$field]);
+                }
             }
         }
         if (array_key_exists('certificates', $data)) {
@@ -258,6 +271,9 @@ class FitnessCoachController extends BaseController
             return $this->fail('保存失败，请稍后重试');
         }
 
+        if (array_key_exists('store_id', $data) && (int) $data['store_id'] !== (int) $row['store_id']) {
+            $this->log('fitness.coach', 'bind-store', '编辑教练 #' . $id . ' 绑定门店 #' . (int) $data['store_id']);
+        }
         $this->log('fitness.coach', 'update', '编辑教练 #' . $id);
         return $this->success(null, '保存成功');
     }

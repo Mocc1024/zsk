@@ -81,7 +81,6 @@ export default function FitnessCoach() {
 
   const [bindOpen, setBindOpen] = useState(false);
   const [bindCoach, setBindCoach] = useState(null);
-  const [bindMode, setBindMode] = useState('store'); // store | students
   const [bindSubmitting, setBindSubmitting] = useState(false);
   const [bindLoading, setBindLoading] = useState(false);
   const [studentPool, setStudentPool] = useState([]);
@@ -185,6 +184,7 @@ export default function FitnessCoach() {
       form.setFieldsValue({
         name: d.name, mobile: d.mobile, avatar: d.avatar,
         birth_date: d.birth_date ? dayjs(d.birth_date) : null,
+        store_id: d.store_id || undefined,
         bio: d.bio, certificates: d.certificates || [],
       });
       setModalOpen(true);
@@ -222,31 +222,21 @@ export default function FitnessCoach() {
     } finally { setSubmitting(false); }
   };
 
-  const openBind = async (record, mode) => {
+  const openBind = async (record) => {
     setBindCoach(record);
-    setBindMode(mode);
     bindForm.resetFields();
-    if (mode === 'store') {
-      bindForm.setFieldsValue({ store_id: record.store_id || undefined });
-      setBindOpen(true);
-    } else {
-      const rows = await loadStudents(record.id);
-      const bound = (rows || []).filter((m) => (m.coach_ids || []).map(Number).includes(Number(record.id))).map((m) => m.id);
-      bindForm.setFieldsValue({ member_ids: bound });
-      setSelectedStudents(bound);
-      setBindOpen(true);
-    }
+    const rows = await loadStudents(record.id);
+    const bound = (rows || []).filter((m) => (m.coach_ids || []).map(Number).includes(Number(record.id))).map((m) => m.id);
+    bindForm.setFieldsValue({ member_ids: bound });
+    setSelectedStudents(bound);
+    setBindOpen(true);
   };
 
   const handleBind = async () => {
     setBindSubmitting(true);
     try {
       const values = await bindForm.validateFields();
-      if (bindMode === 'store') {
-        await fitnessCoachApi.bindStore(bindCoach.id, values.store_id);
-      } else {
-        await fitnessCoachApi.bindStudents(bindCoach.id, values.member_ids || []);
-      }
+      await fitnessCoachApi.bindStudents(bindCoach.id, values.member_ids || []);
       message.success('绑定成功');
       setBindOpen(false);
       fetchList();
@@ -494,8 +484,7 @@ export default function FitnessCoach() {
                 return (
                   <Space size={2} wrap>
                     {hasPermission('fitness.coach.update') && <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(record)}>编辑</Button>}
-                    {active && hasPermission('fitness.coach.bind-store') && <Button type="link" size="small" onClick={() => openBind(record, 'store')}>绑定门店</Button>}
-                    {active && hasPermission('fitness.coach.bind-students') && <Button type="link" size="small" onClick={() => openBind(record, 'students')}>绑定学员</Button>}
+                    {active && hasPermission('fitness.coach.bind-students') && <Button type="link" size="small" onClick={() => openBind(record)}>绑定学员</Button>}
                     {hasPermission('fitness.coach.performance') && <>
                       {active && <Button type="link" size="small" onClick={() => openPerf(record)}>新增绩效</Button>}
                       <Button type="link" size="small" onClick={async () => { setPerfCoach(record); await fetchPerfList(record.id); setPerfDrawerOpen(true); }}>绩效记录</Button>
@@ -532,46 +521,39 @@ export default function FitnessCoach() {
           </Form.Item>
           <Form.Item name="avatar" label="头像"><CoverUpload folder="fitness/avatar" /></Form.Item>
           <Form.Item name="birth_date" label="出生日期"><DatePicker style={{ width: '100%' }} picker="date" /></Form.Item>
-          {!editing && (
-            <Form.Item name="store_id" label="绑定门店" rules={[{ required: true, message: '请选择门店' }]}>
-              <Select placeholder="请选择门店" options={stores.map((s) => ({ label: s.name, value: s.id }))} />
-            </Form.Item>
-          )}
+          <Form.Item name="store_id" label="绑定门店" rules={[{ required: true, message: '请选择门店' }]}
+            extra={editing && !hasPermission('fitness.coach.bind-store') ? '无门店变更权限，仅可查看' : undefined}>
+            <Select placeholder="请选择门店"
+              disabled={Boolean(editing) && !hasPermission('fitness.coach.bind-store')}
+              options={stores.map((s) => ({ label: s.name, value: s.id }))} />
+          </Form.Item>
           <Form.Item name="bio" label="个人介绍"><Input.TextArea rows={3} /></Form.Item>
           <Form.Item name="certificates" label="证书照片"><CertificateUpload /></Form.Item>
         </Form>
       </Modal>
 
-      {/* 绑定门店 / 绑定学员 */}
-      <Modal title={bindMode === 'store' ? '绑定门店' : '绑定学员'} open={bindOpen} onCancel={() => setBindOpen(false)}
-        className={bindMode === 'students' ? 'resizable-bind-modal' : undefined}
-        onOk={handleBind} confirmLoading={bindSubmitting} okText="保存" cancelText="取消" width={bindMode === 'store' ? 480 : 1080} destroyOnClose>
+      {/* 绑定学员 */}
+      <Modal title="绑定学员" open={bindOpen} onCancel={() => setBindOpen(false)}
+        className="resizable-bind-modal"
+        onOk={handleBind} confirmLoading={bindSubmitting} okText="保存" cancelText="取消" width={1080} destroyOnClose>
         <Spin spinning={bindLoading}>
         <Form form={bindForm} layout="vertical" preserve={false}>
-          {bindMode === 'store' ? (
-            <Form.Item name="store_id" label="门店" rules={[{ required: true, message: '请选择门店' }]}>
-              <Select placeholder="请选择门店" options={stores.map((s) => ({ label: s.name, value: s.id }))} />
-            </Form.Item>
-          ) : (
-            <>
-            {studentPool.length >= 200 && (
-              <Typography.Text type="warning" style={{ display: 'block', marginBottom: 8 }}>
-                仅显示前 200 条学员，更多学员请通过搜索缩小范围
-              </Typography.Text>
-            )}
-            <Form.Item name="member_ids" label="学员列表（一个学员可绑定多个教练，允许选择已被其他教练绑定的学员）">
-              <Transfer
-                dataSource={studentPool}
-                targetKeys={selectedStudents}
-                onChange={(keys) => { setSelectedStudents(keys); bindForm.setFieldsValue({ member_ids: keys }); }}
-                render={(item) => item.title}
-                listStyle={{ height: 580 }}
-                titles={['可绑定', '已绑定']}
-                showSearch
-              />
-            </Form.Item>
-            </>
+          {studentPool.length >= 200 && (
+            <Typography.Text type="warning" style={{ display: 'block', marginBottom: 8 }}>
+              仅显示前 200 条学员，更多学员请通过搜索缩小范围
+            </Typography.Text>
           )}
+          <Form.Item name="member_ids" label="学员列表（一个学员可绑定多个教练，允许选择已被其他教练绑定的学员）">
+            <Transfer
+              dataSource={studentPool}
+              targetKeys={selectedStudents}
+              onChange={(keys) => { setSelectedStudents(keys); bindForm.setFieldsValue({ member_ids: keys }); }}
+              render={(item) => item.title}
+              listStyle={{ height: 580 }}
+              titles={['可绑定', '已绑定']}
+              showSearch
+            />
+          </Form.Item>
         </Form>
         </Spin>
       </Modal>
