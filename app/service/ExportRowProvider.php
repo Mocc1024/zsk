@@ -59,13 +59,13 @@ class ExportRowProvider
             case 'fitness_member_list':
                 return ['ID', '姓名', '手机号', '门店', '教练', '企业', '课时余额', '最晚卡到期（按门店）', '状态', '创建时间'];
             case 'fitness_member_lesson_detail':
-                return ['教练', '课程类型', '剩余课时(次)'];
+                return ['门店', '教练', '课程类型', '总课时(次)', '剩余课时(次)'];
             case 'fitness_member_consume':
                 return ['记录ID', '消课时间', '教练', '课程类型', '门店', '课时(次)', '备注', '录入时间'];
             case 'fitness_member_card':
                 return ['记录ID', '办卡门店', '办卡日期', '开始日期', '到期日期', '金额(元)', '状态', '录入时间'];
             case 'fitness_booking':
-                return ['记录ID', '会员', '课程类型', '开始时间', '结束时间', '状态', '消课时间', '备注', '预约时间', '取消时间'];
+                return ['记录ID', '会员', '门店', '课程类型', '开始时间', '结束时间', '状态', '消课时间', '备注', '预约时间', '取消时间'];
             case 'fitness_enterprise_list':
                 return ['ID', '企业名称', '公会名称', '门店', '学员数', '企业介绍', '公会介绍', '状态', '创建时间'];
             case 'content_csv':
@@ -523,7 +523,7 @@ class ExportRowProvider
     {
         $data = [];
         foreach (array_slice(self::memberLessonDetailRows($params), $offset, $limit) as $row) {
-            $data[] = [$row['coach_name'], $row['course_name'], $row['remaining']];
+            $data[] = [$row['store_name'], $row['coach_name'], $row['course_name'], $row['total'], $row['remaining']];
         }
         return $data;
     }
@@ -619,10 +619,14 @@ class ExportRowProvider
     private static function bookingQuery(array $params)
     {
         return Db::name('fitness_booking')->alias('b')
-            ->field('b.*, m.name AS member_name, c.name AS coach_name, lc.id AS consume_id, lc.consume_date AS consume_date')
+            ->field('b.*, m.name AS member_name, c.name AS coach_name, lc.id AS consume_id, lc.consume_date AS consume_date, '
+                . 'COALESCE(p.store_id, lc.store_id) AS store_id, COALESCE(s.name, cs.name) AS store_name')
             ->join('fitness_member m', 'b.member_id = m.id', 'LEFT')
             ->join('fitness_coach c', 'b.coach_id = c.id', 'LEFT')
             ->join('fitness_lesson_consume lc', 'lc.booking_id = b.id', 'LEFT')
+            ->join('fitness_performance p', 'b.performance_id = p.id', 'LEFT')
+            ->join('fitness_store s', 'p.store_id = s.id', 'LEFT')
+            ->join('fitness_store cs', 'lc.store_id = cs.id', 'LEFT')
             ->where('b.coach_id', (int) ($params['coach_id'] ?? 0))
             ->orderRaw('IF(b.delete_time IS NULL, 0, 1) ASC')
             ->orderRaw('IF(b.delete_time IS NULL, UNIX_TIMESTAMP(b.start_time), -UNIX_TIMESTAMP(b.start_time)) ASC')
@@ -645,6 +649,7 @@ class ExportRowProvider
             $data[] = [
                 $row['id'],
                 $row['member_name'] ?? '',
+                ($row['store_name'] ?? '') ?: '-',
                 ($row['course_name'] ?? '') ?: '-',
                 $row['start_time'],
                 $row['end_time'],

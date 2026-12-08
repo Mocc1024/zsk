@@ -157,7 +157,6 @@ return [
     ['GET', 'api/fitness/coach/:id', 'fitness.coach.list'],
     ['GET', 'api/fitness/coach/:id/lesson-detail', 'fitness.coach.list'],
     ['PUT', 'api/fitness/coach/:id', 'fitness.coach.update'],
-    ['PUT', 'api/fitness/coach/:id/store', 'fitness.coach.bind-store'],
     ['PUT', 'api/fitness/coach/:id/students', 'fitness.coach.bind-students'],
     ['POST', 'api/fitness/coach/:id/performance', 'fitness.coach.performance'],
     ['GET', 'api/fitness/coach/:id/performance', 'fitness.coach.performance'],

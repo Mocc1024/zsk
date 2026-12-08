@@ -228,7 +228,6 @@ export const fitnessCoachApi = {
   lessonDetail: (id) => request.get(`/fitness/coach/${id}/lesson-detail`),
   create: (data) => request.post('/fitness/coach', data),
   update: (id, data) => request.put(`/fitness/coach/${id}`, data),
-  bindStore: (id, storeId) => request.put(`/fitness/coach/${id}/store`, { store_id: storeId }),
   bindStudents: (id, memberIds) => request.put(`/fitness/coach/${id}/students`, { member_ids: memberIds }),
   performance: (id, data) => request.post(`/fitness/coach/${id}/performance`, data),
   boundStudents: (id) => request.get(`/fitness/coach/${id}/bound-students`),

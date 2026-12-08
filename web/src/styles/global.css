@@ -320,7 +320,7 @@ body {
 .resizable-bind-modal .ant-transfer-list {
   flex: 1 1 0;
   width: auto !important;
-  height: 580px !important;
+  height: 100% !important;
   min-width: 0;
 }
 

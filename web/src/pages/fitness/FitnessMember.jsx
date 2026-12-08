@@ -264,6 +264,7 @@ export default function FitnessMember() {
       });
       message.success(res.msg || '保存成功');
       setCardOpen(false);
+      fetchList();
     } catch (err) {
       if (err?.errorFields) return;
       // 错误提示已由请求拦截器统一处理
@@ -295,6 +296,7 @@ export default function FitnessMember() {
       const res = await fitnessMemberApi.cardReverse(id);
       message.success(res.msg || '已冲销');
       openRecords(activeMember, 'card');
+      fetchList();
     } catch (err) {
       // 错误提示已由请求拦截器统一处理
     }
@@ -312,6 +314,11 @@ export default function FitnessMember() {
   };
 
   const loadBookingCourses = async (coachId, member = activeMember) => {
+    if (!hasPermission('fitness.course.view')) {
+      setBookingCourses([]);
+      setBookingCourseId(0);
+      return;
+    }
     try {
       let storeId = coaches.find((c) => Number(c.id) === Number(coachId))?.store_id;
       if (!storeId) {
@@ -562,15 +569,15 @@ export default function FitnessMember() {
                     )) : (
                       <>
                         {hasPermission('fitness.member.update') && <Button type="link" size="small" icon={<EditOutlined />} onClick={() => openEdit(record)}>编辑</Button>}
-                        {hasPermission('fitness.member.consume') && hasCoach && <>
-                          <Button type="link" size="small" onClick={() => openConsume(record)}>消课</Button>
+                        {hasPermission('fitness.member.consume') && <>
+                          {hasCoach && <Button type="link" size="small" onClick={() => openConsume(record)}>消课</Button>}
                           <Button type="link" size="small" onClick={() => openRecords(record, 'consume')}>消课记录</Button>
                         </>}
                         {hasPermission('fitness.member.card') && <>
                           <Button type="link" size="small" onClick={() => openCard(record)}>会员卡</Button>
                           <Button type="link" size="small" onClick={() => openRecords(record, 'card')}>办卡记录</Button>
                         </>}
-                        {hasPermission('fitness.booking.list') && hasCoach && (
+                        {hasPermission('fitness.booking.list') && hasPermission('fitness.booking.create') && hasCoach && (
                           <Button type="link" size="small" onClick={() => openBooking(record)}>预约课程</Button>
                         )}
                         {hasPermission('fitness.member.delete') && (
@@ -694,7 +701,7 @@ export default function FitnessMember() {
                   ? <span>{item.start_time && item.end_time ? `${item.start_time} 至 ${item.end_time}` : item.consume_date} · 消耗 {item.lessons} 次</span>
                   : <span>¥{Number(item.amount).toFixed(2)} · 有效期 {item.start_date} 至 {item.end_date}</span>}
                 description={drawerType === 'consume'
-                  ? `${item.coach_name ? `教练：${item.coach_name}　` : ''}课程：${item.course_name || '-'}　${item.booking_id ? '来源：预约课程　' : ''}录入：${item.create_time || '—'}${item.remark ? '　备注：' + item.remark : ''}`
+                  ? `${item.coach_name ? `教练：${item.coach_name}　` : ''}门店：${item.store_name || '-'}　课程：${item.course_name || '-'}　录入：${item.create_time || '—'}${item.remark ? '　备注：' + item.remark : ''}`
                   : `门店：${item.store_name || '未知门店'}　办卡日期：${item.card_date}　录入：${item.create_time}`}
               />
             </List.Item>
@@ -726,8 +733,10 @@ export default function FitnessMember() {
           pagination={false}
           locale={{ emptyText: '暂无按课程统计的剩余课时（历史无课程类型的课时不计入）' }}
           columns={[
+            { title: '门店', dataIndex: 'store_name', width: 160, render: (v) => v || '—' },
             { title: '教练', dataIndex: 'coach_name', width: 160, render: (v) => v || '—' },
             { title: '课程类型', dataIndex: 'course_name', render: (v) => v || '—' },
+            { title: '总课时', dataIndex: 'total', width: 120, align: 'right', render: (v) => `${v} 次` },
             { title: '剩余课时', dataIndex: 'remaining', width: 120, align: 'right', render: (v) => `${v} 次` },
           ]}
         />
@@ -763,10 +772,18 @@ export default function FitnessMember() {
           <TimePicker.RangePicker format="HH:mm" minuteStep={1}
             placeholder={['开始时间', '结束时间']} value={bookingRange}
             onChange={(v) => setBookingRange(v)} disabledTime={disabledRangeTime} disabled={bookingLoading} />
-          <Button type="primary" onClick={handleBookingCreate} loading={bookingSubmitting}
-            disabled={!bookingCoachId || !bookingCourseId || !bookingDate || !bookingRange?.[0] || !bookingRange?.[1]
-              || Number(bookingCourses.find((c) => c.id === bookingCourseId)?.remaining ?? 0) <= 0}>确认预约</Button>
+          {hasPermission('fitness.booking.create') && (
+            <Button type="primary" onClick={handleBookingCreate} loading={bookingSubmitting}
+              disabled={!hasPermission('fitness.course.view') || !bookingCoachId || !bookingCourseId || !bookingDate
+                || !bookingRange?.[0] || !bookingRange?.[1]
+                || Number(bookingCourses.find((c) => c.id === bookingCourseId)?.remaining ?? 0) <= 0}>确认预约</Button>
+          )}
         </div>
+        {!hasPermission('fitness.course.view') && (
+          <div style={{ marginTop: 8 }}>
+            <Typography.Text type="warning">无查看课程类型权限，无法选择课程并预约</Typography.Text>
+          </div>
+        )}
         {bookingCourses.some((c) => Number(c.remaining ?? 0) <= 0) && (
           <div style={{ marginTop: 8 }}>
             <Typography.Text type="warning">
@@ -793,7 +810,7 @@ export default function FitnessMember() {
             <List.Item>
               <List.Item.Meta
                 title={<span>{item.start_time} 至 {item.end_time} · {item.coach_name || '—'} <Tag color={item.cancelled ? 'default' : item.consumed ? 'orange' : 'green'}>{item.status_text}</Tag></span>}
-                description={`课程：${item.course_name || '-'}　预约时间：${item.create_time || '—'}${item.cancelled ? `　取消时间：${item.delete_time}` : ''}${item.remark ? `　备注：${item.remark}` : ''}`}
+                description={`门店：${item.store_name || '-'}　课程：${item.course_name || '-'}　预约时间：${item.create_time || '—'}${item.cancelled ? `　取消时间：${item.delete_time}` : ''}${item.remark ? `　备注：${item.remark}` : ''}`}
               />
             </List.Item>
           )} />

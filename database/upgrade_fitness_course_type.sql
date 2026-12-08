@@ -63,7 +63,7 @@ INSERT INTO `zsk_auth_rule` (`id`, `pid`, `type`, `title`, `name`, `path`, `icon
 (670, 602, 2, '课程类型管理', 'fitness.store.course', '', '', 6, 1, NOW(), NOW())
 ON DUPLICATE KEY UPDATE
   `pid` = VALUES(`pid`), `type` = VALUES(`type`), `title` = VALUES(`title`),
-  `name` = VALUES(`name`), `sort` = VALUES(`sort`), `status` = VALUES(`status`),
+  `name` = VALUES(`name`), `sort` = VALUES(`sort`),
   `update_time` = NOW();
 
 -- ---------------- 授权提示 ----------------

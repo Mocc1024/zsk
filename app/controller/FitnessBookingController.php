@@ -115,6 +115,7 @@ class FitnessBookingController extends BaseController
             $data[] = [
                 $row['id'],
                 $row['member_name'] ?? '',
+                ($row['store_name'] ?? '') ?: '-',
                 ($row['course_name'] ?? '') ?: '-',
                 $row['start_time'] ?? '',
                 $row['end_time'] ?? '',
@@ -128,7 +129,7 @@ class FitnessBookingController extends BaseController
 
         return $this->success(FitnessExportService::payload(
             '约课记录_' . $coachId . '_' . date('Ymd_His') . '.csv',
-            ['记录ID', '会员', '课程类型', '开始时间', '结束时间', '状态', '消课时间', '备注', '预约时间', '取消时间'],
+            ['记录ID', '会员', '门店', '课程类型', '开始时间', '结束时间', '状态', '消课时间', '备注', '预约时间', '取消时间'],
             $data
         ));
     }

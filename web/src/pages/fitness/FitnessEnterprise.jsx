@@ -30,6 +30,7 @@ export default function FitnessEnterprise() {
   const [bindSubmitting, setBindSubmitting] = useState(false);
   const [bindLoading, setBindLoading] = useState(false);
   const [bindStudentTotal, setBindStudentTotal] = useState(0);
+  const [bindKeyword, setBindKeyword] = useState('');
   const [studentPool, setStudentPool] = useState([]);
   const [selectedStudents, setSelectedStudents] = useState([]);
 
@@ -118,25 +119,66 @@ export default function FitnessEnterprise() {
     ).catch(() => {});
   };
 
+  const loadStudentPool = async (record, keyword = '', resetSelection = false) => {
+    const [poolRes, boundRes] = await Promise.all([
+      fitnessMemberApi.list({ limit: 200, deleted: 0, keyword: keyword || undefined }),
+      fitnessEnterpriseApi.boundStudents(record.id),
+    ]);
+    const boundRows = boundRes.data || [];
+    const boundIds = boundRows.map((m) => Number(m.id));
+    setStudentPool((prev) => {
+      const items = new Map();
+      if (!resetSelection) {
+        (prev || []).forEach((item) => items.set(item.key, item));
+      }
+      boundRows.forEach((m) => {
+        const id = Number(m.id);
+        items.set(id, {
+          key: id,
+          title: `${m.name}（${m.mobile || '无手机号'}） · 已绑定本企业`,
+          disabled: false,
+        });
+      });
+      (poolRes.data.list || []).forEach((m) => {
+        const id = Number(m.id);
+        if (boundIds.includes(id)) return;
+        const boundByOther = Number(m.enterprise_id) > 0 && Number(m.enterprise_id) !== Number(record.id);
+        items.set(id, {
+          key: id,
+          title: `${m.name}（${m.mobile || '无手机号'}）${boundByOther ? ` · 已属${m.enterprise_name || '其他企业'}` : ''}`,
+          disabled: boundByOther,
+        });
+      });
+      return [...items.values()];
+    });
+    setBindStudentTotal(Number(poolRes.data.total || 0));
+    if (resetSelection) {
+      setSelectedStudents(boundIds);
+      bindForm.setFieldsValue({ member_ids: boundIds });
+    }
+    return boundIds;
+  };
+
+  const handleStudentSearch = async () => {
+    if (!bindEnterprise) return;
+    setBindLoading(true);
+    try {
+      await loadStudentPool(bindEnterprise, bindKeyword.trim(), false);
+    } catch (err) {
+      // 错误提示已由请求拦截器统一处理
+    } finally {
+      setBindLoading(false);
+    }
+  };
+
   const openBind = async (record) => {
     setBindEnterprise(record);
     bindForm.resetFields();
+    setBindKeyword('');
+    setStudentPool([]);
     setBindLoading(true);
     try {
-      const poolRes = await fitnessMemberApi.list({ limit: 200, deleted: 0 });
-      const rows = poolRes.data.list || [];
-      setBindStudentTotal(Number(poolRes.data.total || 0));
-      setStudentPool(rows.map((m) => {
-        const boundByOther = Number(m.enterprise_id) > 0 && Number(m.enterprise_id) !== Number(record.id);
-        return {
-          key: m.id,
-          title: `${m.name}（${m.mobile || '无手机号'}）${boundByOther ? ` · 已属${m.enterprise_name || '其他企业'}` : ''}`,
-          disabled: boundByOther,
-        };
-      }));
-      const bound = rows.filter((m) => Number(m.enterprise_id) === Number(record.id)).map((m) => m.id);
-      setSelectedStudents(bound);
-      bindForm.setFieldsValue({ member_ids: bound });
+      await loadStudentPool(record, '', true);
       setBindOpen(true);
     } catch (err) {
       // 错误提示已由请求拦截器统一处理
@@ -255,9 +297,12 @@ export default function FitnessEnterprise() {
         onOk={handleBind} confirmLoading={bindSubmitting} okText="保存" cancelText="取消" width={860} destroyOnClose>
         <Spin spinning={bindLoading}>
         <Form form={bindForm} layout="vertical" preserve={false}>
+          <Input.Search allowClear placeholder="搜索姓名 / 手机号" value={bindKeyword}
+            onChange={(e) => setBindKeyword(e.target.value)} onSearch={handleStudentSearch}
+            style={{ width: 320, marginBottom: 8 }} />
           {bindStudentTotal > studentPool.length && (
             <Typography.Text type="warning" style={{ display: 'block', marginBottom: 8 }}>
-              仅显示前 200 条，完整数据请导出
+              仅显示前 200 条筛选结果，已绑定学员会全部显示；可输入姓名 / 手机号搜索更多
             </Typography.Text>
           )}
           <Form.Item name="member_ids" label="学员列表（一个学员只能绑定一个企业）">

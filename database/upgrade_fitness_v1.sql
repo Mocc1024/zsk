@@ -1,5 +1,5 @@
 -- ============================================================
---  全民健身模块 V1：业务表（7 张，全部新建，不改动任何原有表）
+--  全民健身模块 V1：业务表（8 张，全部新建，不改动任何原有表）
 --  适用：已执行 upgrade_front_v3.sql（存在 zsk_user）的库
 --  特性：幂等建表；所有表 InnoDB / utf8mb4；关联 user_id 用字段+索引，
 --        不建物理外键（沿用项目惯例）
@@ -157,6 +157,7 @@ CREATE TABLE IF NOT EXISTS `zsk_fitness_lesson_consume` (
 -- ============================================================
 --  回滚（默认注释，按需手工执行；执行前请备份）
 -- DROP TABLE IF EXISTS `zsk_fitness_lesson_consume`;
+-- DROP TABLE IF EXISTS `zsk_fitness_member_coach`;
 -- DROP TABLE IF EXISTS `zsk_fitness_performance`;
 -- DROP TABLE IF EXISTS `zsk_fitness_member_card`;
 -- DROP TABLE IF EXISTS `zsk_fitness_enterprise`;

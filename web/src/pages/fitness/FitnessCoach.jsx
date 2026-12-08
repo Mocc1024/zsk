@@ -83,6 +83,7 @@ export default function FitnessCoach() {
   const [bindCoach, setBindCoach] = useState(null);
   const [bindSubmitting, setBindSubmitting] = useState(false);
   const [bindLoading, setBindLoading] = useState(false);
+  const [bindKeyword, setBindKeyword] = useState('');
   const [studentPool, setStudentPool] = useState([]);
   const [selectedStudents, setSelectedStudents] = useState([]);
 
@@ -143,26 +144,30 @@ export default function FitnessCoach() {
     }
   }, []);
 
-  const loadStudents = async (coachId = 0) => {
+  const loadStudents = async (coachId = 0, keyword = '') => {
     setBindLoading(true);
     try {
-      const res = await fitnessCoachApi.students({ keyword: '' });
+      const res = await fitnessCoachApi.students({ keyword, bound_coach_id: coachId || undefined });
       const rows = res.data || [];
-      setStudentPool(rows.map((m) => {
-        const boundHere = (m.coach_ids || []).map(Number).includes(Number(coachId));
-        const remaining = Number(m.remaining_by_coach?.[coachId] ?? 0);
-        const locked = boundHere && remaining > 0;
-        const coachNames = Array.isArray(m.coach_names) ? m.coach_names : [];
-        return {
-          key: m.id,
-          disabled: locked,
-          title: `${m.name}（${m.mobile || '无手机号'}）${coachNames.length ? ` · 已绑定：${coachNames.join('、')}` : ''}${locked ? ` · 剩余 ${remaining} 次，不可解绑` : ''}`,
-        };
-      }));
+      setStudentPool((prev) => {
+        const items = new Map();
+        (prev || []).forEach((item) => items.set(item.key, item));
+        rows.forEach((m) => {
+          const boundHere = (m.coach_ids || []).map(Number).includes(Number(coachId));
+          const remaining = Number(m.remaining_by_coach?.[coachId] ?? 0);
+          const locked = boundHere && remaining > 0;
+          const coachNames = Array.isArray(m.coach_names) ? m.coach_names : [];
+          items.set(m.id, {
+            key: m.id,
+            disabled: locked,
+            title: `${m.name}（${m.mobile || '无手机号'}）${coachNames.length ? ` · 已绑定：${coachNames.join('、')}` : ''}${locked ? ` · 剩余 ${remaining} 次，不可解绑` : ''}`,
+          });
+        });
+        return [...items.values()];
+      });
       return rows;
     } catch (err) {
       // 错误提示已由请求拦截器统一处理
-      setStudentPool([]);
       return [];
     } finally {
       setBindLoading(false);
@@ -222,9 +227,16 @@ export default function FitnessCoach() {
     } finally { setSubmitting(false); }
   };
 
+  const handleStudentSearch = async () => {
+    if (!bindCoach) return;
+    await loadStudents(bindCoach.id, bindKeyword.trim());
+  };
+
   const openBind = async (record) => {
     setBindCoach(record);
     bindForm.resetFields();
+    setBindKeyword('');
+    setStudentPool([]);
     const rows = await loadStudents(record.id);
     const bound = (rows || []).filter((m) => (m.coach_ids || []).map(Number).includes(Number(record.id))).map((m) => m.id);
     bindForm.setFieldsValue({ member_ids: bound });
@@ -254,9 +266,10 @@ export default function FitnessCoach() {
     perfForm.setFieldsValue({ perf_date: dayjs() });
     setPerfLoading(true);
     try {
+      const canViewCourses = hasPermission('fitness.course.view');
       const [studentRes, courseRes] = await Promise.all([
         fitnessCoachApi.boundStudents(record.id),
-        record.store_id ? fitnessCourseApi.options(record.store_id) : Promise.resolve({ data: [] }),
+        record.store_id && canViewCourses ? fitnessCourseApi.options(record.store_id) : Promise.resolve({ data: [] }),
       ]);
       setPerfStudents(studentRes.data || []);
       setPerfCourses(courseRes.data || []);
@@ -282,6 +295,7 @@ export default function FitnessCoach() {
       message.success(res.msg || '保存成功');
       setPerfOpen(false);
       fetchPerfList(perfCoach.id);
+      fetchList();
     } catch (err) {
       if (err?.errorFields) return;
       // 错误提示已由请求拦截器统一处理
@@ -315,6 +329,7 @@ export default function FitnessCoach() {
       const res = await fitnessCoachApi.performanceReverse(id);
       message.success(res.msg || '已冲销');
       fetchPerfList(perfCoach.id);
+      fetchList();
     } catch (err) {
       // 错误提示已由请求拦截器统一处理
     }
@@ -403,6 +418,8 @@ export default function FitnessCoach() {
     });
     return groups.filter((g) => g.items.length > 0);
   };
+
+  const bookingGroups = groupedBookings();
 
   return (
     <div>
@@ -538,9 +555,12 @@ export default function FitnessCoach() {
         onOk={handleBind} confirmLoading={bindSubmitting} okText="保存" cancelText="取消" width={1080} destroyOnClose>
         <Spin spinning={bindLoading}>
         <Form form={bindForm} layout="vertical" preserve={false}>
+          <Input.Search allowClear placeholder="搜索姓名 / 手机号" value={bindKeyword}
+            onChange={(e) => setBindKeyword(e.target.value)} onSearch={handleStudentSearch}
+            style={{ width: 320, marginBottom: 8 }} />
           {studentPool.length >= 200 && (
             <Typography.Text type="warning" style={{ display: 'block', marginBottom: 8 }}>
-              仅显示前 200 条学员，更多学员请通过搜索缩小范围
+              仅显示前 200 条筛选结果，已绑定学员会全部显示；可输入姓名 / 手机号搜索更多
             </Typography.Text>
           )}
           <Form.Item name="member_ids" label="学员列表（一个学员可绑定多个教练，允许选择已被其他教练绑定的学员）">
@@ -549,7 +569,7 @@ export default function FitnessCoach() {
               targetKeys={selectedStudents}
               onChange={(keys) => { setSelectedStudents(keys); bindForm.setFieldsValue({ member_ids: keys }); }}
               render={(item) => item.title}
-              listStyle={{ height: 580 }}
+              listStyle={{ height: '100%' }}
               titles={['可绑定', '已绑定']}
               showSearch
             />
@@ -572,10 +592,12 @@ export default function FitnessCoach() {
               options={perfStudents.map((m) => ({ label: `${m.name}（${m.mobile || '无手机号'}）`, value: m.id }))} />
           </Form.Item>
           <Form.Item name="course_id" label="课程类型（该教练绑定门店）"
-            extra={perfCourses.length === 0 ? '该门店暂未维护课程类型，请先在「门店管理 → 课程类型」中添加' : undefined}
+            extra={!hasPermission('fitness.course.view')
+              ? '无查看课程类型权限，请联系管理员'
+              : (perfCourses.length === 0 ? '该门店暂未维护课程类型，请先在「门店管理 → 课程类型」中添加' : undefined)}
             rules={[{ required: true, message: '请选择课程类型' }]}>
             <Select placeholder="请选择课程类型" showSearch optionFilterProp="label"
-              disabled={perfCourses.length === 0} loading={perfLoading}
+              disabled={!hasPermission('fitness.course.view') || perfCourses.length === 0} loading={perfLoading}
               options={perfCourses.map((c) => ({ label: c.name, value: c.id }))} />
           </Form.Item>
           <Form.Item name="amount" label="金额" rules={[{ required: true, message: '请输入金额' }]}>
@@ -669,8 +691,8 @@ export default function FitnessCoach() {
           <Statistic title="已取消" value={bookingRecords.filter((r) => r.cancelled).length} suffix="条"
             valueStyle={{ color: '#999', fontSize: 22 }} />
         </div>
-        {groupedBookings().length === 0 && <Empty description="暂无预约记录" />}
-        {groupedBookings().map((group) => (
+        {bookingGroups.length === 0 && <Empty description="暂无预约记录" />}
+        {bookingGroups.map((group) => (
           <div key={group.key} style={{ marginBottom: 20 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8,
               borderLeft: `3px solid ${group.color === 'default' ? '#d9d9d9' : group.color === 'blue' ? '#1677ff' : group.color === 'green' ? '#52c41a' : '#13c2c2'}`,
@@ -695,7 +717,7 @@ export default function FitnessCoach() {
                         <Tag color={item.cancelled ? 'default' : group.color}>{item.status_text}</Tag>
                       </div>
                       <div style={{ color: '#666', marginTop: 4, fontSize: 12 }}>
-                        {start.slice(0, 10)}　时长 {minutes} 分钟　课程：{item.course_name || '-'}
+                        {start.slice(0, 10)}　时长 {minutes} 分钟　门店：{item.store_name || '-'}　课程：{item.course_name || '-'}
                         {item.remark ? `　备注：${item.remark}` : ''}
                       </div>
                     </div>

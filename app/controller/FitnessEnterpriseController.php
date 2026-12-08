@@ -125,9 +125,11 @@ class FitnessEnterpriseController extends BaseController
         if (!$row) {
             return $this->fail('企业不存在或已删除', 404);
         }
-        $this->validate($data, [
-            'name' => 'require|max:100',
-        ], ['name.require' => '请输入企业名称']);
+        if (array_key_exists('name', $data)) {
+            $this->validate($data, [
+                'name' => 'require|max:100',
+            ], ['name.require' => '请输入企业名称']);
+        }
 
         $payload = ['update_time' => date('Y-m-d H:i:s')];
         foreach (['name', 'intro', 'guild_name', 'guild_intro'] as $field) {
@@ -202,9 +204,16 @@ class FitnessEnterpriseController extends BaseController
     {
         $this->checkPermission('fitness.enterprise.bind-students');
         $id = (int) ($id ?: $this->request->param('id'));
-        $ids = Db::name('fitness_member')->where('enterprise_id', $id)->whereNull('delete_time')
-            ->column('id');
-        return $this->success(array_map('intval', $ids));
+        $rows = Db::name('fitness_member')->where('enterprise_id', $id)->whereNull('delete_time')
+            ->field('id,name,mobile')->order('id', 'desc')->select()->toArray();
+        $list = array_map(static function ($row) {
+            return [
+                'id'     => (int) $row['id'],
+                'name'   => (string) $row['name'],
+                'mobile' => (string) $row['mobile'],
+            ];
+        }, $rows);
+        return $this->success($list);
     }
 
     /** 删除（有绑定学员时拒绝 + 禁用账号不涉及，企业无 user_id） */

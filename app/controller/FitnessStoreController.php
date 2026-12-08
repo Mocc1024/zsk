@@ -168,7 +168,7 @@ class FitnessStoreController extends BaseController
 
         Db::name('fitness_store')->where('id', $id)->update([
             'name'        => trim((string) $data['name']),
-            'address'     => trim((string) ($data['address'] ?? '')),
+            'address'     => array_key_exists('address', $data) ? trim((string) $data['address']) : (string) $row['address'],
             'status'      => array_key_exists('status', $data) ? ((int) $data['status'] === 1 ? 1 : 0) : (int) $row['status'],
             'sort'        => (int) ($data['sort'] ?? $row['sort']),
             'update_time' => date('Y-m-d H:i:s'),

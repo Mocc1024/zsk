@@ -104,11 +104,11 @@ class FitnessMemberController extends BaseController
 
         $data = [];
         foreach ($res['rows'] as $row) {
-            $data[] = [$row['coach_name'], $row['course_name'], $row['remaining']];
+            $data[] = [$row['store_name'], $row['coach_name'], $row['course_name'], $row['total'], $row['remaining']];
         }
         return $this->success(FitnessExportService::payload(
             '课时余额明细_' . $id . '_' . date('Ymd_His') . '.csv',
-            ['教练', '课程类型', '剩余课时(次)'],
+            ['门店', '教练', '课程类型', '总课时(次)', '剩余课时(次)'],
             $data
         ));
     }
@@ -292,13 +292,15 @@ class FitnessMemberController extends BaseController
         [$page, $limit] = $this->pageInfo();
         $id = (int) ($id ?: $this->request->param('id'));
         $query = Db::name('fitness_lesson_consume')->alias('lc')
-            ->field('lc.*, b.start_time, b.end_time, c.name AS coach_name')
+            ->field('lc.*, s.name AS store_name, b.start_time, b.end_time, c.name AS coach_name')
+            ->join('fitness_store s', 'lc.store_id = s.id', 'LEFT')
             ->join('fitness_booking b', 'lc.booking_id = b.id', 'LEFT')
             ->join('fitness_coach c', 'b.coach_id = c.id', 'LEFT')
             ->where('lc.member_id', $id);
         $total = (int) (clone $query)->count();
         $list  = $query->order('b.start_time', 'desc')->order('lc.id', 'desc')->page($page, $limit)->select()->toArray();
         foreach ($list as &$row) {
+            $row['store_name'] = (string) ($row['store_name'] ?? '');
             foreach (['start_time', 'end_time', 'consume_date'] as $field) {
                 if (!empty($row[$field])) {
                     $row[$field] = substr((string) $row[$field], 0, 16);

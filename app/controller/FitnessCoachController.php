@@ -237,6 +237,14 @@ class FitnessCoachController extends BaseController
             }
         }
 
+        if (array_key_exists('name', $data)) {
+            $name = trim((string) $data['name']);
+            if ($name === '' || mb_strlen($name) > 50) {
+                return $this->fail('请输入教练姓名，最多 50 个字符');
+            }
+        }
+
+        $storeChanged = false;
         if (array_key_exists('store_id', $data)) {
             $storeId = (int) $data['store_id'];
             if ($storeId <= 0 || !Db::name('fitness_store')->where('id', $storeId)->whereNull('delete_time')->find()) {
@@ -244,6 +252,13 @@ class FitnessCoachController extends BaseController
             }
             $old = is_array($row) ? $row : $row->toArray();
             $this->checkFieldChange($data, $old, 'store_id', 'fitness.coach.bind-store', '绑定门店');
+            $storeChanged = $storeId !== (int) $row['store_id'];
+            if ($storeChanged) {
+                $remaining = FitnessService::coachPerformanceRemaining($id);
+                if ($remaining > 0) {
+                    return $this->fail('该教练还有 ' . $remaining . ' 次绩效课时未上完，请先处理后再修改门店');
+                }
+            }
         }
 
         $payload = ['update_time' => date('Y-m-d H:i:s')];
@@ -271,31 +286,11 @@ class FitnessCoachController extends BaseController
             return $this->fail('保存失败，请稍后重试');
         }
 
-        if (array_key_exists('store_id', $data) && (int) $data['store_id'] !== (int) $row['store_id']) {
-            $this->log('fitness.coach', 'bind-store', '编辑教练 #' . $id . ' 绑定门店 #' . (int) $data['store_id']);
+        if ($storeChanged) {
+            $this->log('fitness.coach', 'bind-store', '编辑教练 #' . $id . ' 变更门店 #' . (int) $row['store_id'] . ' -> #' . (int) $data['store_id']);
         }
         $this->log('fitness.coach', 'update', '编辑教练 #' . $id);
         return $this->success(null, '保存成功');
-    }
-
-    /** 绑定门店 */
-    public function bindStore($id = 0)
-    {
-        $this->checkPermission('fitness.coach.bind-store');
-
-        $id      = (int) ($id ?: $this->request->param('id'));
-        $storeId = (int) $this->input('store_id', 0);
-        if (!Db::name('fitness_coach')->where('id', $id)->whereNull('delete_time')->find()) {
-            return $this->fail('教练不存在或已删除', 404);
-        }
-        if ($storeId <= 0 || !Db::name('fitness_store')->where('id', $storeId)->whereNull('delete_time')->find()) {
-            return $this->fail('请选择有效门店');
-        }
-        Db::name('fitness_coach')->where('id', $id)->update([
-            'store_id' => $storeId, 'update_time' => date('Y-m-d H:i:s'),
-        ]);
-        $this->log('fitness.coach', 'bind-store', '教练 #' . $id . ' 绑定门店 #' . $storeId);
-        return $this->success(null, '绑定成功');
     }
 
     /** 绑定学员（一个学员可同时绑定多个教练，允许选择已被其他教练绑定的学员） */
@@ -330,15 +325,27 @@ class FitnessCoachController extends BaseController
             $pairs[] = ['member_id' => $memberId, 'coach_id' => $id];
         }
         $totals = FitnessCourseService::remainingTotals($pairs);
-        $blocked  = [];
+        $bookedIds = FitnessService::activeBookingMemberIds($id, $removed);
+        $blockedIds = [];
+        $blocked = [];
         foreach ($removed as $memberId) {
-            if (($totals[$memberId . ':' . $id] ?? 0) > 0) {
-                $name = Db::name('fitness_member')->where('id', $memberId)->value('name');
-                $blocked[] = $name ?: ('学员 #' . $memberId);
+            if (($totals[$memberId . ':' . $id] ?? 0) <= 0 || in_array($memberId, $blockedIds, true)) {
+                continue;
             }
+            $blockedIds[] = $memberId;
+            $name = Db::name('fitness_member')->where('id', $memberId)->value('name');
+            $blocked[] = $name ?: ('学员 #' . $memberId);
+        }
+        foreach ($bookedIds as $memberId) {
+            if (in_array($memberId, $blockedIds, true)) {
+                continue;
+            }
+            $blockedIds[] = $memberId;
+            $name = Db::name('fitness_member')->where('id', $memberId)->value('name');
+            $blocked[] = $name ?: ('学员 #' . $memberId);
         }
         if ($blocked) {
-            return $this->fail('以下学员在该教练名下还有未上完的课程，不能解绑：' . implode('、', $blocked));
+            return $this->fail('以下学员在该教练名下还有未上完的课程或未消课预约，不能解绑：' . implode('、', $blocked));
         }
 
         Db::startTrans();
@@ -372,6 +379,7 @@ class FitnessCoachController extends BaseController
     {
         $this->checkPermission('fitness.coach.bind-students');
         $keyword = trim((string) $this->input('keyword', ''));
+        $boundCoachId = (int) $this->input('bound_coach_id', 0);
         $query = Db::name('fitness_member')->alias('m')
             ->whereNull('m.delete_time')
             ->field('m.id,m.name,m.mobile,m.store_id');
@@ -379,6 +387,26 @@ class FitnessCoachController extends BaseController
             $query->where('m.name|m.mobile', 'like', '%' . $keyword . '%');
         }
         $list = $query->order('m.id', 'desc')->limit(200)->select()->toArray();
+
+        // 已绑定学员必须全量带入，否则分页/搜索后保存会把未出现在列表里的绑定关系清掉
+        if ($boundCoachId > 0) {
+            $boundQuery = Db::name('fitness_member_coach')->alias('mc')
+                ->join('fitness_member m', 'mc.member_id = m.id')
+                ->where('mc.coach_id', $boundCoachId)->whereNull('m.delete_time')
+                ->field('m.id,m.name,m.mobile,m.store_id');
+            if ($keyword !== '') {
+                $boundQuery->where('m.name|m.mobile', 'like', '%' . $keyword . '%');
+            }
+            $merged = [];
+            foreach ($list as $row) {
+                $merged[(int) $row['id']] = $row;
+            }
+            foreach ($boundQuery->order('m.id', 'desc')->select()->toArray() as $row) {
+                $merged[(int) $row['id']] = $row;
+            }
+            $list = array_values($merged);
+        }
+
         $coachMap = FitnessService::coachesOfMembers(array_column($list, 'id'));
         $pairs = [];
         foreach ($list as $row) {

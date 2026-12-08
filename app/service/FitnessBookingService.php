@@ -4,6 +4,7 @@ declare (strict_types = 1);
 namespace app\service;
 
 use think\facade\Db;
+use think\facade\Log;
 
 /**
  * 全民健身 - 预约课程业务逻辑
@@ -155,6 +156,7 @@ class FitnessBookingService
             Db::commit();
         } catch (\Throwable $e) {
             Db::rollback();
+            Log::error('预约创建失败：' . $e->getMessage());
             return ['ok' => false, 'msg' => '预约失败，请稍后重试'];
         }
         return ['ok' => true, 'msg' => '预约成功', 'id' => (int) $id];
@@ -185,6 +187,7 @@ class FitnessBookingService
             Db::commit();
         } catch (\Throwable $e) {
             Db::rollback();
+            Log::error('取消预约失败：' . $e->getMessage());
             return ['ok' => false, 'msg' => '取消失败，请稍后重试'];
         }
         return ['ok' => true, 'msg' => '已取消预约'];
@@ -194,10 +197,14 @@ class FitnessBookingService
     public static function listBy(string $type, int $targetId, int $limit, int $page = 1): array
     {
         $query = Db::name(self::TABLE)->alias('b')
-            ->field('b.*, m.name AS member_name, c.name AS coach_name, lc.id AS consume_id')
+            ->field('b.*, m.name AS member_name, c.name AS coach_name, lc.id AS consume_id, '
+                . 'COALESCE(p.store_id, lc.store_id) AS store_id, COALESCE(s.name, cs.name) AS store_name')
             ->join('fitness_member m', 'b.member_id = m.id', 'LEFT')
             ->join('fitness_coach c', 'b.coach_id = c.id', 'LEFT')
-            ->join('fitness_lesson_consume lc', 'lc.booking_id = b.id', 'LEFT');
+            ->join('fitness_lesson_consume lc', 'lc.booking_id = b.id', 'LEFT')
+            ->join('fitness_performance p', 'b.performance_id = p.id', 'LEFT')
+            ->join('fitness_store s', 'p.store_id = s.id', 'LEFT')
+            ->join('fitness_store cs', 'lc.store_id = cs.id', 'LEFT');
         if ($type === 'coach') {
             $query->where('b.coach_id', $targetId);
         } else {
@@ -215,6 +222,8 @@ class FitnessBookingService
             $item['cancelled']   = !empty($item['delete_time']);
             $item['consumed']    = !empty($item['consume_id']);
             $item['status_text'] = $item['cancelled'] ? '已取消' : ($item['consumed'] ? '已消课' : '已预约');
+            $item['store_id']    = (int) ($item['store_id'] ?? 0);
+            $item['store_name']  = (string) ($item['store_name'] ?? '');
             if (!empty($item['start_time'])) {
                 $item['start_time'] = substr((string) $item['start_time'], 0, 16);
             }
@@ -236,10 +245,14 @@ class FitnessBookingService
     public static function exportRows(int $coachId): array
     {
         $rows = Db::name(self::TABLE)->alias('b')
-            ->field('b.*, m.name AS member_name, c.name AS coach_name, lc.id AS consume_id, lc.consume_date AS consume_date')
+            ->field('b.*, m.name AS member_name, c.name AS coach_name, lc.id AS consume_id, lc.consume_date AS consume_date, '
+                . 'COALESCE(p.store_id, lc.store_id) AS store_id, COALESCE(s.name, cs.name) AS store_name')
             ->join('fitness_member m', 'b.member_id = m.id', 'LEFT')
             ->join('fitness_coach c', 'b.coach_id = c.id', 'LEFT')
             ->join('fitness_lesson_consume lc', 'lc.booking_id = b.id', 'LEFT')
+            ->join('fitness_performance p', 'b.performance_id = p.id', 'LEFT')
+            ->join('fitness_store s', 'p.store_id = s.id', 'LEFT')
+            ->join('fitness_store cs', 'lc.store_id = cs.id', 'LEFT')
             ->where('b.coach_id', $coachId)
             ->orderRaw('IF(b.delete_time IS NULL, 0, 1) ASC')
             ->orderRaw('IF(b.delete_time IS NULL, UNIX_TIMESTAMP(b.start_time), -UNIX_TIMESTAMP(b.start_time)) ASC')
@@ -248,6 +261,8 @@ class FitnessBookingService
         foreach ($rows as &$row) {
             $row['cancelled'] = !empty($row['delete_time']);
             $row['consumed']  = !empty($row['consume_id']);
+            $row['store_id']  = (int) ($row['store_id'] ?? 0);
+            $row['store_name'] = (string) ($row['store_name'] ?? '');
             foreach (['start_time', 'end_time', 'consume_date'] as $field) {
                 $row[$field] = !empty($row[$field]) ? substr((string) $row[$field], 0, 16) : '';
             }

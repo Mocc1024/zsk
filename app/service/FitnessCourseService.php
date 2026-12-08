@@ -253,6 +253,30 @@ class FitnessCourseService
         return $map;
     }
 
+    /** 某会员在多个教练名下的绩效总课时（含冲销负数），按教练 + 课程聚合 */
+    private static function lessonTotalsForCoaches(int $memberId, array $coachIds): array
+    {
+        $coachIds = array_values(array_unique(array_filter(array_map('intval', $coachIds))));
+        if ($memberId <= 0 || !$coachIds) {
+            return [];
+        }
+        $rows = Db::name('fitness_performance')->alias('p')
+            ->where('p.member_id', $memberId)
+            ->whereIn('p.coach_id', $coachIds)
+            ->where('p.course_id', '>', 0)
+            ->field('p.coach_id, p.course_id, SUM(p.lessons) AS total')
+            ->group('p.coach_id, p.course_id')
+            ->select()->toArray();
+
+        $map = [];
+        foreach ($rows as $row) {
+            $coach = (int) $row['coach_id'];
+            $course = (int) $row['course_id'];
+            $map[$coach][$course] = max(0, (int) $row['total']);
+        }
+        return $map;
+    }
+
     /**
      * 教练课时明细：按课程类型拆分「已上」和「剩余」
      *
@@ -350,12 +374,15 @@ class FitnessCourseService
 
         $coaches = Db::name('fitness_member_coach')->alias('mc')
             ->join('fitness_coach c', 'mc.coach_id = c.id', 'LEFT')
+            ->join('fitness_store s', 'c.store_id = s.id', 'LEFT')
             ->where('mc.member_id', $memberId)
-            ->field('c.id, c.name')
+            ->field('c.id, c.name, c.store_id, s.name AS store_name')
             ->select()->toArray();
 
-        // 一次聚合取全部「教练 + 课程」剩余，替代逐教练 remainingMap
-        $remain = self::remainingMapForCoaches($memberId, array_map('intval', array_column($coaches, 'id')));
+        $coachIds = array_map('intval', array_column($coaches, 'id'));
+        // 一次聚合取全部「教练 + 课程」剩余与总课时，替代逐教练 remainingMap
+        $remain  = self::remainingMapForCoaches($memberId, $coachIds);
+        $totals  = self::lessonTotalsForCoaches($memberId, $coachIds);
 
         $courseIds = [];
         foreach ($remain as $courses) {
@@ -397,15 +424,18 @@ class FitnessCourseService
                 $rows[] = [
                     'coach_id'    => $coachId,
                     'coach_name'  => (string) ($coach['name'] ?? ''),
+                    'store_id'    => (int) ($coach['store_id'] ?? 0),
+                    'store_name'  => (string) ($coach['store_name'] ?? ''),
                     'course_id'   => $courseId,
                     'course_name' => $snapshotMap[$key] ?? ($typeNames[$courseId] ?? '未命名课程'),
+                    'total'       => (int) ($totals[$coachId][$courseId] ?? 0),
                     'remaining'   => (int) $remaining,
                 ];
             }
         }
         usort($rows, static function ($a, $b) {
-            return [$a['coach_name'], $a['course_name'], $a['coach_id'], $a['course_id']]
-                <=> [$b['coach_name'], $b['course_name'], $b['coach_id'], $b['course_id']];
+            return [$a['store_name'], $a['coach_name'], $a['course_name'], $a['coach_id'], $a['course_id']]
+                <=> [$b['store_name'], $b['coach_name'], $b['course_name'], $b['coach_id'], $b['course_id']];
         });
 
         return [

@@ -657,6 +657,27 @@ class FitnessService
                 Db::rollback();
                 return ['ok' => false, 'msg' => '消课记录不存在或状态不允许撤销'];
             }
+            // 消课记录归属教练：优先取预约教练，历史手工消课回退到绩效教练
+            $coachId = 0;
+            if ((int) ($row['booking_id'] ?? 0) > 0) {
+                $coachId = (int) Db::name('fitness_booking')->where('id', (int) $row['booking_id'])->value('coach_id');
+            }
+            if ($coachId <= 0 && (int) ($row['performance_id'] ?? 0) > 0) {
+                $coachId = (int) Db::name('fitness_performance')->where('id', (int) $row['performance_id'])->value('coach_id');
+            }
+            if ($coachId <= 0) {
+                Db::rollback();
+                return ['ok' => false, 'msg' => '无法确定消课记录所属教练，无法撤销'];
+            }
+            $coach = Db::name('fitness_coach')->where('id', $coachId)->whereNull('delete_time')->lock(true)->find();
+            if (!$coach) {
+                Db::rollback();
+                return ['ok' => false, 'msg' => '教练档案不存在，无法撤销'];
+            }
+            if ((int) ($row['store_id'] ?? 0) !== (int) $coach['store_id']) {
+                Db::rollback();
+                return ['ok' => false, 'msg' => '消课记录门店与教练当前门店不一致，不允许撤销'];
+            }
             Db::name('fitness_lesson_consume')->where('id', $recordId)->delete();
             self::changeLessons($memberId, (int) $row['lessons']);
             Db::commit();
@@ -681,9 +702,79 @@ class FitnessService
             ->update();
     }
 
+    /** 教练名下存在未取消且未消课预约的学员ID（含 course_id=0 的历史绩效场景） */
+    public static function activeBookingMemberIds(int $coachId, array $memberIds = []): array
+    {
+        if ($coachId <= 0) {
+            return [];
+        }
+        $query = Db::name('fitness_booking')->alias('b')
+            ->join('fitness_lesson_consume lc', 'lc.booking_id = b.id', 'LEFT')
+            ->where('b.coach_id', $coachId)
+            ->whereNull('b.delete_time')
+            ->whereNull('lc.id');
+        $ids = array_values(array_unique(array_filter(array_map('intval', $memberIds))));
+        if ($ids) {
+            $query->whereIn('b.member_id', $ids);
+        }
+        $rows = $query->field('b.member_id')->select()->toArray();
+        return array_values(array_unique(array_map(static function ($row) {
+            return (int) $row['member_id'];
+        }, $rows)));
+    }
+
+    /** 教练在指定门店的绩效剩余课时（仅扣已消课，不含有效预约） */
+    public static function storePerformanceRemaining(int $coachId, int $storeId): int
+    {
+        if ($storeId <= 0) {
+            return 0;
+        }
+        return self::performanceRemaining($coachId, $storeId);
+    }
+
+    /** 教练名下全部绩效剩余课时（不限门店，仅扣已消课，不含有效预约） */
+    public static function coachPerformanceRemaining(int $coachId): int
+    {
+        return self::performanceRemaining($coachId, 0);
+    }
+
+    /** $storeId 为 0 时不限门店 */
+    private static function performanceRemaining(int $coachId, int $storeId): int
+    {
+        if ($coachId <= 0) {
+            return 0;
+        }
+        $query = Db::name('fitness_performance')->alias('p')
+            ->where('p.coach_id', $coachId);
+        if ($storeId > 0) {
+            $query->where('p.store_id', $storeId);
+        }
+        $rows = $query->field('p.id, p.lessons, p.reverse_of')->select()->toArray();
+        if (!$rows) {
+            return 0;
+        }
+
+        $net = 0;
+        $originalIds = [];
+        foreach ($rows as $row) {
+            $net += (int) $row['lessons'];
+            if ((int) $row['reverse_of'] === 0 && (int) $row['lessons'] > 0) {
+                $originalIds[] = (int) $row['id'];
+            }
+        }
+        if (!$originalIds) {
+            return max(0, $net);
+        }
+
+        $used = (int) Db::name('fitness_lesson_consume')
+            ->whereIn('performance_id', $originalIds)->sum('lessons');
+
+        return max(0, $net - $used);
+    }
+
     /**
-     * 教练离职前置校验：只拦截在该教练名下仍有课程剩余次数的学员
-     * 无剩余课时的学员随离职自动解绑，无需管理员逐个解绑。
+     * 教练离职前置校验：拦截仍有课程剩余次数或未消课预约的学员
+     * 无剩余课时且无有效预约的学员随离职自动解绑，无需管理员逐个解绑。
      *
      * @return array{ok:bool,msg:string,students:int}
      */
@@ -698,23 +789,39 @@ class FitnessService
 
         // 一次批量聚合代替逐学员 remainingTotal（原实现每名学员 2 次查询 + 1 次取姓名）
         $pairs = [];
-        foreach ($rows as $row) {
-            $pairs[] = ['member_id' => (int) $row['member_id'], 'coach_id' => $coachId];
-        }
-        $totals = FitnessCourseService::remainingTotals($pairs);
-
-        $blocked = [];
+        $nameMap = [];
         foreach ($rows as $row) {
             $memberId = (int) $row['member_id'];
-            if (($totals[$memberId . ':' . $coachId] ?? 0) > 0) {
-                $blocked[] = $row['name'] ?: ('学员 #' . $memberId);
-            }
+            $pairs[] = ['member_id' => $memberId, 'coach_id' => $coachId];
+            $nameMap[$memberId] = (string) $row['name'];
         }
-        if ($blocked) {
+        $totals = FitnessCourseService::remainingTotals($pairs);
+        $bookedIds = self::activeBookingMemberIds($coachId, array_column($rows, 'member_id'));
+
+        $blockedIds = [];
+        $blockedNames = [];
+        foreach ($rows as $row) {
+            $memberId = (int) $row['member_id'];
+            if (($totals[$memberId . ':' . $coachId] ?? 0) <= 0 || in_array($memberId, $blockedIds, true)) {
+                continue;
+            }
+            $blockedIds[] = $memberId;
+            $blockedNames[] = $nameMap[$memberId] ?: ('学员 #' . $memberId);
+        }
+        foreach ($bookedIds as $memberId) {
+            if (in_array($memberId, $blockedIds, true)) {
+                continue;
+            }
+            $blockedIds[] = $memberId;
+            $name = $nameMap[$memberId] ?? Db::name('fitness_member')->where('id', $memberId)->value('name');
+            $blockedNames[] = $name ?: ('学员 #' . $memberId);
+        }
+
+        if ($blockedNames) {
             return [
                 'ok' => false,
-                'msg' => '该教练名下还有 ' . count($blocked) . ' 名学员存在未上完的课程，请先处理后再离职：' . implode('、', $blocked),
-                'students' => count($blocked),
+                'msg' => '该教练名下还有 ' . count($blockedNames) . ' 名学员存在未上完的课程或未消课预约，请先处理后再离职：' . implode('、', $blockedNames),
+                'students' => count($blockedNames),
             ];
         }
         return ['ok' => true, 'msg' => '', 'students' => 0];

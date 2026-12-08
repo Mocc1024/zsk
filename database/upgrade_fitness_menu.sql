@@ -53,7 +53,7 @@ INSERT INTO `zsk_auth_rule` (`id`, `pid`, `type`, `title`, `name`, `path`, `icon
 ON DUPLICATE KEY UPDATE
   `pid` = VALUES(`pid`), `type` = VALUES(`type`), `title` = VALUES(`title`),
   `name` = VALUES(`name`), `path` = VALUES(`path`), `icon` = VALUES(`icon`),
-  `sort` = VALUES(`sort`), `status` = VALUES(`status`), `update_time` = NOW();
+  `sort` = VALUES(`sort`), `update_time` = NOW();
 
 -- ---------------- 授权 ----------------
 -- 超级管理员组 rules='*'，自动拥有全部权限，无需处理。

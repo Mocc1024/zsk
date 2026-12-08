@@ -8,8 +8,6 @@ import { fitnessStoreApi, fitnessCourseApi, exportTaskApi } from '../../api';
 import { useAuth } from '../../store/AuthContext';
 import { runExport } from '../../utils/export';
 
-const money = (v) => `¥ ${Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
 /** 全民健身 - 门店管理：切换门店查看实时指标 + 门店增删改 */
 export default function FitnessStore() {
   const { hasPermission } = useAuth();
@@ -135,6 +133,10 @@ export default function FitnessStore() {
   };
 
   const loadCourses = async (storeId) => {
+    if (!hasPermission('fitness.course.view')) {
+      setCourses([]);
+      return;
+    }
     setCourseLoading(true);
     try {
       const res = await fitnessCourseApi.options(storeId);
@@ -338,6 +340,11 @@ export default function FitnessStore() {
       {/* 门店课程类型：填写课程名称，删除后历史业务记录保留名称快照 */}
       <Modal title={`课程类型 - ${courseStore?.name || ''}`} open={courseOpen}
         onCancel={() => setCourseOpen(false)} footer={null} width={520} destroyOnClose>
+        {!hasPermission('fitness.course.view') && (
+          <Typography.Text type="warning" style={{ display: 'block', marginBottom: 8 }}>
+            无查看课程类型权限，无法维护课程类型
+          </Typography.Text>
+        )}
         <Form form={courseForm} layout="inline" onFinish={handleCourseSubmit} style={{ marginBottom: 16 }}>
           <Form.Item name="name" rules={[{ required: true, message: '请输入课程名称' }]} style={{ flex: 1 }}>
             <Input placeholder="请输入课程名称" maxLength={100} onPressEnter={(e) => { e.preventDefault(); courseForm.submit(); }} />

@@ -119,6 +119,13 @@ curl -X POST http://127.0.0.1:8000/api/upload/image \
 > 内容版本（原 3.5 节的版本列表 / 详情 / 回滚）已于 2026.10.30 下线删除，
 > 接口与 `zsk_content_version` 表不再使用，清理脚本见 `database/upgrade_drop_content_version.sql`。
 
+### 3.6 全民健身 - 教练门店规则
+
+教练绑定门店在新增档案时选定，也可通过 `PUT /api/fitness/coach/:id` 在编辑表单中变更。
+变更需同时满足：拥有 `fitness.coach.bind-store` 权限，且该教练名下所有绩效课时已全部上完（不限门店）。
+剩余课时按「全部门店绩效总课时 − 已消课课时」计算，未消课有效预约不计入扣减，大于 0 时拒绝变更。
+旧 `PUT /api/fitness/coach/:id/store` 端点仍不恢复；历史业绩与课时归属按原记录门店保留，不随改绑变化。
+
 ## 四、回归脚本
 
 - `scripts/test_html_filter.php`：XSS 与样式净化回归（39 条用例，双引擎），退出码非 0 即失败

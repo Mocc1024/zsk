@@ -201,7 +201,6 @@ Route::group('api', function () {
         Route::get('fitness/coach/:id/lesson-detail', '\app\controller\FitnessCoachController@lessonDetail');
         Route::get('fitness/coach/:id', '\app\controller\FitnessCoachController@read');
         Route::put('fitness/coach/:id', '\app\controller\FitnessCoachController@update');
-        Route::put('fitness/coach/:id/store', '\app\controller\FitnessCoachController@bindStore');
         Route::put('fitness/coach/:id/students', '\app\controller\FitnessCoachController@bindStudents');
         Route::post('fitness/coach/:id/performance', '\app\controller\FitnessCoachController@performance');
         Route::get('fitness/coach/:id/performance', '\app\controller\FitnessCoachController@performanceList');
