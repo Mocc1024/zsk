@@ -176,6 +176,15 @@ body {
   opacity: 0.75;
 }
 
+/* 从桌面宠物列表点「归属用户」跳进来时，高亮定位到的那一行 */
+.row-focus > .ant-table-cell {
+  background: #e6f4ff;
+}
+
+.row-focus.ant-table-row:hover > .ant-table-cell {
+  background: #d6ebff;
+}
+
 .page-card {
   background: #fff;
   border-radius: 10px;

@@ -42,6 +42,14 @@ request.interceptors.response.use(
       return Promise.reject(error);
     }
 
+    if (status === 413) {
+      // Nginx 入口就把请求体拒了，PHP 还没收到文件；桌面宠物安装包动辄几十 MB
+      message.error(
+        '安装包过大，服务器入口拒绝了本次上传（413）。请让运维把 Nginx 的 client_max_body_size 调到 210m，并确认 PHP 的 upload_max_filesize=200M、post_max_size=210M'
+      );
+      return Promise.reject(error);
+    }
+
     message.error(res.msg || error.message || '网络异常，请稍后重试');
     return Promise.reject(error);
   }

@@ -35,6 +35,33 @@ export const commentApi = {
   report: (data) => request.post('/front/report', data),
 };
 
+/**
+ * 桌面宠物（M3.8）
+ *
+ * 成长数值全部由服务端计算，前端只发动作；
+ * 激活码属于账号资产，只有登录后才能取到自己的那一份。
+ */
+export const petApi = {
+  list: () => request.get('/front/pets'),
+  state: (id) => request.get(`/front/pet/${id}/state`),
+  interact: (id, action) => request.post(`/front/pet/${id}/interact`, { action }),
+  logs: (id, params) => request.get(`/front/pet/${id}/logs`, { params }),
+  rename: (id, name) => request.post(`/front/pet/${id}/rename`, { name }),
+  // 换电脑时取当前激活码（不会重发新的，只是展示）
+  license: (id) => request.post(`/front/pet/${id}/rebind`),
+  devices: (id) => request.get(`/front/pet/${id}/devices`),
+  revokeDevice: (id, deviceRowId) =>
+    request.post(`/front/pet/${id}/devices/revoke`, { device_row_id: deviceRowId }),
+};
+
+/**
+ * 桌宠集合（免鉴权只读）
+ * 前台只展示上架桌宠，不再提供安装包下载，所以这里只有列表接口。
+ */
+export const petTemplateApi = {
+  list: () => request.get('/front/pet-templates'),
+};
+
 /** 签到 / 积分 / 等级（M3.6） */
 export const pointApi = {
   signin: () => request.post('/front/signin'),

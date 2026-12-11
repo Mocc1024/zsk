@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Button,
@@ -17,6 +17,7 @@ import {
   Tag,
   message,
 } from 'antd';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { levelApi, userManageApi } from '../api';
 import { useAuth } from '../store/AuthContext';
 import { CoverUpload } from '../components/UploadFile';
@@ -47,12 +48,27 @@ export default function UserManageList() {
 }
 
 function UserTable({ hasPermission }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  /**
+   * 从桌宠列表点「归属用户」会带 ?keyword=xxx&focus=用户ID 进来，
+   * 这里把它当成初始筛选条件，做到「点一下就直接看到这个人」。
+   */
+  const jump = useMemo(() => {
+    const params = new URLSearchParams(location.search);
+    return { keyword: params.get('keyword') || '', focus: params.get('focus') || '' };
+  }, [location.search]);
+
   const [list, setList] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [loading, setLoading] = useState(false);
-  const [keyword, setKeyword] = useState('');
+  const [keyword, setKeyword] = useState(jump.keyword);
+  // 搜索框单独用受控值：跳转进来时框里要显示关键词，否则会是空框配着过滤后的列表
+  const [keywordInput, setKeywordInput] = useState(jump.keyword);
+  const [focusId, setFocusId] = useState(jump.focus);
   const [status, setStatus] = useState('');
   const [acting, setActing] = useState(null);
   const [adjust, setAdjust] = useState(null);
@@ -64,6 +80,9 @@ function UserTable({ hasPermission }) {
   const [editing, setEditing] = useState(null);
   const [editSaving, setEditSaving] = useState(false);
   const [editForm] = Form.useForm();
+
+  // 只有还在看跳转词时才保留提示与高亮；管理员改成别的词后它们就该消失
+  const jumping = jump.keyword !== '' && keyword === jump.keyword;
 
   const loadList = useCallback(async () => {
     setLoading(true);
@@ -81,6 +100,15 @@ function UserTable({ hasPermission }) {
   useEffect(() => {
     loadList();
   }, [loadList]);
+
+  // 地址栏参数变化（包括点「查看全部用户」清空）时同步筛选条件；
+  // 首次渲染时两者相同，setState 不会触发多余请求
+  useEffect(() => {
+    setKeywordInput(jump.keyword);
+    setKeyword(jump.keyword);
+    setFocusId(jump.focus);
+    setPage(1);
+  }, [jump]);
 
   const toggleStatus = async (row) => {
     const next = Number(row.status) === 1 ? 0 : 1;
@@ -248,6 +276,19 @@ function UserTable({ hasPermission }) {
 
   return (
     <>
+      {jumping && (
+        <Alert
+          type="info"
+          showIcon
+          style={{ marginBottom: 12 }}
+          message={`正在按「${jump.keyword}」定位用户（从桌面宠物列表跳转）`}
+          action={
+            <Button size="small" type="link" onClick={() => navigate('/user', { replace: true })}>
+              查看全部用户
+            </Button>
+          }
+        />
+      )}
       <Space style={{ marginBottom: 16 }}>
         {hasPermission('user.create') && (
           <Button type="primary" onClick={openCreateUser}>
@@ -258,6 +299,16 @@ function UserTable({ hasPermission }) {
           placeholder="用户名 / 昵称 / 手机号"
           allowClear
           style={{ width: 240 }}
+          value={keywordInput}
+          onChange={(e) => {
+            const v = e.target.value;
+            setKeywordInput(v);
+            // 点清除按钮时 onChange 先到，这里顺手把过滤条件也撤掉
+            if (v === '') {
+              setKeyword('');
+              setPage(1);
+            }
+          }}
           onSearch={(v) => {
             setKeyword(v);
             setPage(1);
@@ -283,6 +334,7 @@ function UserTable({ hasPermission }) {
         loading={loading}
         columns={columns}
         dataSource={list}
+        rowClassName={(row) => (jumping && focusId && String(row.id) === String(focusId) ? 'row-focus' : '')}
         locale={{ emptyText: <Empty description="暂无用户" /> }}
         pagination={{
           current: page,

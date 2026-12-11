@@ -104,6 +104,31 @@ return [
     ['POST', 'api/user-manage/:id/exp', 'user.exp'],
     ['POST', 'api/user-manage/:id/restore', 'user.update'],
 
+    // 桌面宠物（后台发码与管理）
+    ['GET', 'api/pet-manage', 'pet.list'],
+    ['POST', 'api/pet-manage', 'pet.create'],
+    ['GET', 'api/pet-manage/:id', 'pet.list'],
+    ['PUT', 'api/pet-manage/:id/status', 'pet.status'],
+    ['POST', 'api/pet-manage/:id/license/rotate', 'pet.license'],
+    ['PUT', 'api/pet-manage/:id/license/status', 'pet.license'],
+
+    // 桌面宠物模板库（具体路径排在 api/pet-template/:id 之前）
+    ['GET', 'api/pet-template', 'pet.template.list'],
+    ['GET', 'api/pet-template/enabled', 'pet.create'],
+    ['GET', 'api/pet-template/content-options', 'pet.template.list'],
+    ['POST', 'api/pet-template', 'pet.template.upload'],
+    ['PUT', 'api/pet-template/:id/status', 'pet.template.status'],
+    ['PUT', 'api/pet-template/:id', 'pet.template.update'],
+    ['DELETE', 'api/pet-template/:id', 'pet.template.delete'],
+
+    // 桌宠词库（说句话 / 自动说话的内容源；具体路径排在 api/pet-word/:id 之前）
+    ['GET', 'api/pet-word', 'pet.word.list'],
+    ['GET', 'api/pet-word/types', 'pet.word.list'],
+    ['POST', 'api/pet-word', 'pet.word.create'],
+    ['PUT', 'api/pet-word/:id/status', 'pet.word.status'],
+    ['PUT', 'api/pet-word/:id', 'pet.word.update'],
+    ['DELETE', 'api/pet-word/:id', 'pet.word.delete'],
+
     // 等级规则
     ['GET', 'api/level', 'level.list'],
     ['POST', 'api/level', 'level.create'],

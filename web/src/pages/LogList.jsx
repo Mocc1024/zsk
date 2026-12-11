@@ -10,6 +10,7 @@ const MODULE_COLORS = {
   auth: 'blue', admin: 'blue', group: 'blue', permission: 'blue', system: 'blue',
   content: 'green', category: 'green', attachment: 'green', tag: 'green', comment: 'green',
   user: 'gold', level: 'gold', points: 'gold', report: 'gold', open: 'gold',
+  pet: 'cyan', 'pet-template': 'geekblue',
 };
 
 const moduleColor = (module) => (typeof module === 'string' && module.startsWith('fitness.') ? 'purple' : MODULE_COLORS[module]);

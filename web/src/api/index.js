@@ -56,6 +56,49 @@ export const userManageApi = {
   restore: (id) => request.post(`/user-manage/${id}/restore`),
 };
 
+/** 桌面宠物（后台发码与管理） */
+export const petManageApi = {
+  list: (params) => request.get('/pet-manage', { params }),
+  create: (data) => request.post('/pet-manage', data),
+  detail: (id) => request.get(`/pet-manage/${id}`),
+  setStatus: (id, status) => request.put(`/pet-manage/${id}/status`, { status }),
+  rotateLicense: (id) => request.post(`/pet-manage/${id}/license/rotate`),
+  setLicenseStatus: (id, status) => request.put(`/pet-manage/${id}/license/status`, { status }),
+};
+
+/** 桌宠成长规则（经验 / 冷却 / 自然衰减 / 升级，存在 zsk_setting） */
+export const petConfigApi = {
+  rules: () => request.get('/pet-config'),
+  saveRules: (data) => request.post('/pet-config', data),
+};
+
+/** 桌宠词库（说句话 / 自动说话的内容源） */
+export const petWordApi = {
+  list: (params) => request.get('/pet-word', { params }),
+  /** 绑定类型下拉：模板库里出现过的 pet_type */
+  types: () => request.get('/pet-word/types'),
+  create: (data) => request.post('/pet-word', data),
+  update: (id, data) => request.put(`/pet-word/${id}`, data),
+  setStatus: (id, status) => request.put(`/pet-word/${id}/status`, { status }),
+  remove: (id) => request.delete(`/pet-word/${id}`),
+};
+
+/**
+ * 桌宠模板库（后台上传 exe / 启停 / 编辑 / 删除）
+ * 安装包可能上百 MB，上传请求单独放宽超时。
+ */
+export const petTemplateApi = {
+  list: (params) => request.get('/pet-template', { params }),
+  /** 新增宠物 / 发码时只允许选这里返回的启用模板 */
+  enabled: () => request.get('/pet-template/enabled'),
+  /** 绑定详情页：已发布且未删除的内容，供下拉搜索 */
+  contentOptions: (params) => request.get('/pet-template/content-options', { params }),
+  upload: (formData) => request.post('/pet-template', formData, { timeout: 300000 }),
+  update: (id, data) => request.put(`/pet-template/${id}`, data),
+  setStatus: (id, status) => request.put(`/pet-template/${id}/status`, { status }),
+  remove: (id) => request.delete(`/pet-template/${id}`),
+};
+
 /** 等级规则（M3.7） */
 export const levelApi = {
   list: () => request.get('/level'),

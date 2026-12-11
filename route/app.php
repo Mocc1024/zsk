@@ -145,6 +145,37 @@ Route::group('api', function () {
         Route::post('user-manage/:id/exp', '\app\controller\UserManageController@exp');
         Route::post('user-manage/:id/restore', '\app\controller\UserManageController@restore');
 
+        // 桌面宠物（后台发码与管理）
+        // 具体路径（license/rotate、license/status）排在 pet-manage/:id 之后也不会冲突：
+        // 它们是多段路径，不会命中单段 :id。
+        Route::get('pet-manage', '\app\controller\PetManageController@index');
+        Route::post('pet-manage', '\app\controller\PetManageController@save');
+        Route::get('pet-manage/:id', '\app\controller\PetManageController@read');
+        Route::put('pet-manage/:id/status', '\app\controller\PetManageController@status');
+        Route::post('pet-manage/:id/license/rotate', '\app\controller\PetManageController@rotateLicense');
+        Route::put('pet-manage/:id/license/status', '\app\controller\PetManageController@licenseStatus');
+
+        // 成长规则（经验 / 冷却 / 衰减 / 升级；存在 zsk_setting，group=pet）
+        Route::get('pet-config', '\app\controller\PetConfigController@rules');
+        Route::post('pet-config', '\app\controller\PetConfigController@saveRules');
+
+        // 桌宠模板库（上传 exe / 启停 / 编辑 / 删除；具体路径排在 :id 之前）
+        Route::get('pet-template', '\app\controller\PetTemplateController@index');
+        Route::get('pet-template/enabled', '\app\controller\PetTemplateController@enabled');
+        Route::get('pet-template/content-options', '\app\controller\PetTemplateController@contentOptions');
+        Route::post('pet-template', '\app\controller\PetTemplateController@save');
+        Route::put('pet-template/:id/status', '\app\controller\PetTemplateController@status');
+        Route::put('pet-template/:id', '\app\controller\PetTemplateController@update');
+        Route::delete('pet-template/:id', '\app\controller\PetTemplateController@delete');
+
+        // 桌宠词库（说句话 / 自动说话的内容源；具体路径排在 :id 之前）
+        Route::get('pet-word', '\app\controller\PetWordController@index');
+        Route::get('pet-word/types', '\app\controller\PetWordController@types');
+        Route::post('pet-word', '\app\controller\PetWordController@save');
+        Route::put('pet-word/:id/status', '\app\controller\PetWordController@status');
+        Route::put('pet-word/:id', '\app\controller\PetWordController@update');
+        Route::delete('pet-word/:id', '\app\controller\PetWordController@delete');
+
         // 等级规则
         Route::get('level', '\app\controller\LevelController@index');
         Route::post('level', '\app\controller\LevelController@save');
@@ -268,6 +299,15 @@ Route::group('api/front', function () {
     Route::post('auth/login', '\app\controller\UserAuthController@login');
     Route::post('auth/refresh', '\app\controller\UserAuthController@refresh');
 
+    // 桌面宠物：用激活码换令牌
+    // 此刻调用方还没有令牌，必须免鉴权（与登录同一层）
+    Route::post('pet/activate', '\app\controller\PetController@activate');
+
+    // 桌宠安装包模板：前台所有人可看可下载（安装包本身不含激活码）
+    Route::get('pet-templates', '\app\controller\PetTemplateFrontController@index');
+    // GET|HEAD：下载器和浏览器会用 HEAD 先取文件大小/是否支持断点，再发 Range 请求
+    Route::rule('pet-template/:id/download', '\app\controller\PetTemplateFrontController@download', 'GET|HEAD');
+
     // 需要用户登录的接口
     Route::group(function () {
         // 令牌探活：前端启动时可用它判断本地 token 是否还有效
@@ -298,6 +338,17 @@ Route::group('api/front', function () {
         Route::get('signin/status', '\app\controller\PointController@signinStatus');
         Route::get('points', '\app\controller\PointController@points');
         Route::get('exp', '\app\controller\PointController@exp');
+
+        // 桌面宠物（只能操作自己名下的，user_id 取自令牌）
+        Route::get('pets', '\app\controller\PetController@pets');
+        Route::get('pet/:id/state', '\app\controller\PetController@state');
+        Route::get('pet/:id/phrases', '\app\controller\PetController@phrases');
+        Route::post('pet/:id/interact', '\app\controller\PetController@interact');
+        Route::get('pet/:id/logs', '\app\controller\PetController@logs');
+        Route::post('pet/:id/rename', '\app\controller\PetController@renamePet');
+        Route::post('pet/:id/rebind', '\app\controller\PetController@rebind');
+        Route::get('pet/:id/devices', '\app\controller\PetController@devices');
+        Route::post('pet/:id/devices/revoke', '\app\controller\PetController@revokeDevice');
     })->middleware(\app\middleware\UserAuth::class);
 });
 

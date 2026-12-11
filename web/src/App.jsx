@@ -21,6 +21,10 @@ const PermissionList = lazy(() => import('./pages/PermissionList'));
 const LogList = lazy(() => import('./pages/LogList'));
 const OpenAppList = lazy(() => import('./pages/OpenAppList'));
 const UserManageList = lazy(() => import('./pages/UserManageList'));
+const PetManageList = lazy(() => import('./pages/PetManageList'));
+const PetConfig = lazy(() => import('./pages/PetConfig'));
+const PetTemplateList = lazy(() => import('./pages/PetTemplateList'));
+const PetWordList = lazy(() => import('./pages/PetWordList'));
 const InteractManage = lazy(() => import('./pages/InteractManage'));
 const Security = lazy(() => import('./pages/Security'));
 const Profile = lazy(() => import('./pages/Profile'));
@@ -86,6 +90,15 @@ function AppRoutes() {
         {/* 路径与后台菜单的 path 一致：用户管理 path = /user，互动管理 path = /interact */}
         <Route path="user" element={<UserManageList />} />
         <Route path="interact" element={<InteractManage />} />
+        {/* 桌面宠物：一级菜单「桌面宠物」下的两个二级页面 */}
+        {/* 桌宠管理：路径与后台菜单 path 一致（菜单 path = /pet） */}
+        <Route path="pet" element={<PetManageList />} />
+        {/* 成长规则：路径与后台菜单 path 一致（菜单 path = /pet/config） */}
+        <Route path="pet/config" element={<PetConfig />} />
+        {/* 模板库：路径与后台菜单 path 一致（菜单 path = /pet/template） */}
+        <Route path="pet/template" element={<PetTemplateList />} />
+        {/* 词库管理：路径与后台菜单 path 一致（菜单 path = /pet/word） */}
+        <Route path="pet/word" element={<PetWordList />} />
         {/* 全民健身：路径与后台菜单 path 一致 */}
         <Route path="fitness/stat" element={<FitnessStat />} />
         <Route path="fitness/store" element={<FitnessStore />} />

@@ -33,6 +33,9 @@ const ICON_OPTIONS = [
   'MenuOutlined',
   'SafetyCertificateOutlined',
   'SettingOutlined',
+  'SlidersOutlined',
+  'SoundOutlined',
+  'TagsOutlined',
   'TeamOutlined',
   'UserOutlined',
 ].map((value) => ({ label: value, value }));

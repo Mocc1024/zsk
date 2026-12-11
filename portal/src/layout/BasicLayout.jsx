@@ -8,6 +8,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  PawPrint,
   Search,
   Sun,
   User as UserIcon,
@@ -92,6 +93,12 @@ export default function BasicLayout() {
       <Link to="/" className={isActive('/') ? 'nav-link active' : 'nav-link'}>
         首页
       </Link>
+      <Link
+        to="/pet-templates"
+        className={isActive('/pet-templates') ? 'nav-link active' : 'nav-link'}
+      >
+        桌宠集合
+      </Link>
       {SOON_PLATES.map((name) => (
         <button
           key={name}
@@ -164,6 +171,9 @@ export default function BasicLayout() {
                       </Link>
                       <Link to="/points">
                         <Coins size={15} /> 积分明细
+                      </Link>
+                      <Link to="/pets">
+                        <PawPrint size={15} /> 我的桌宠
                       </Link>
                       <Link to="/favorites">
                         <Bookmark size={15} /> 我的收藏

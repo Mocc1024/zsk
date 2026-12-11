@@ -7,6 +7,8 @@ import SearchPage from './pages/SearchPage';
 import Login from './pages/Login';
 import Profile from './pages/Profile';
 import Points from './pages/Points';
+import MyPets from './pages/MyPets';
+import PetTemplates from './pages/PetTemplates';
 import Favorites from './pages/Favorites';
 import NotFound from './pages/NotFound';
 import { UserAuthProvider, useUserAuth } from './store/UserAuthContext';
@@ -39,6 +41,8 @@ function AppRoutes() {
         <Route path="/tag/:id" element={<ContentList mode="tag" />} />
         <Route path="/content/:id" element={<ContentDetail />} />
         <Route path="/search" element={<SearchPage />} />
+        {/* 桌宠集合：只展示上架桌宠，不提供安装包下载 */}
+        <Route path="/pet-templates" element={<PetTemplates />} />
         <Route path="/login" element={<Login />} />
         <Route
           path="/profile"
@@ -53,6 +57,14 @@ function AppRoutes() {
           element={
             <RequireUser>
               <Points />
+            </RequireUser>
+          }
+        />
+        <Route
+          path="/pets"
+          element={
+            <RequireUser>
+              <MyPets />
             </RequireUser>
           }
         />

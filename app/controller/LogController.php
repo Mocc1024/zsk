@@ -55,6 +55,8 @@ class LogController extends BaseController
             'tag'        => '标签管理',
             'comment'    => '评论管理',
             'user'       => '用户管理',
+            'pet'        => '桌宠管理',
+            'pet-template' => '桌宠模板库',
             'level'      => '会员等级',
             'points'     => '积分管理',
             'report'     => '举报管理',
