@@ -6,6 +6,7 @@ namespace app\controller;
 use app\BaseController;
 use app\service\ContentReader;
 use app\service\Context;
+use app\service\PetClaimService;
 use app\service\UploadService;
 use think\facade\Db;
 use think\file\UploadedFile;
@@ -51,6 +52,14 @@ class PetTemplateController extends BaseController
         foreach ($list as &$item) {
             $item = self::format($item);
             $item['content_title'] = $titles[(int) ($item['content_id'] ?? 0)] ?? '';
+
+            // 模板标识是否已锁定，规则必须与 update() 里的拦截完全一致：
+            // 标识为空的老模板允许补齐一次，所以只有「标识非空且已被引用」才算锁定。
+            $templateKey = (string) ($item['template_key'] ?? '');
+            $used        = self::keyUsage((int) $item['id'], $templateKey);
+            $item['used_pets']   = $used['pet'];
+            $item['used_claims'] = $used['claim'];
+            $item['key_locked']  = $templateKey !== '' && $used['total'] > 0;
         }
         unset($item);
 
@@ -148,6 +157,7 @@ class PetTemplateController extends BaseController
         $petType    = trim((string) ($data['pet_type'] ?? '')) ?: 'xmas-tree';
         $version    = trim((string) ($data['version'] ?? ''));
         $descript   = trim((string) ($data['description'] ?? ''));
+        $links      = PetClaimService::normalizeDownloadLinks((string) ($data['download_links'] ?? ''));
         $sort       = (int) ($data['sort'] ?? 0);
         $status     = (int) ($data['status'] ?? 1) === 1 ? 1 : 0;
 
@@ -189,6 +199,7 @@ class PetTemplateController extends BaseController
                 'content_id'  => $contentId,
                 'template_key' => mb_substr($templateKey, 0, 120),
                 'description' => mb_substr($descript, 0, 255),
+                'download_links' => $links,
                 'file_name'   => mb_substr($originalName, 0, 255),
                 'path'        => date('Ymd') . '/' . $fileName,
                 'ext'         => $ext,
@@ -243,12 +254,41 @@ class PetTemplateController extends BaseController
                 $update[$field] = mb_substr(trim((string) $data[$field]), 0, $limit);
             }
         }
+        if (array_key_exists('download_links', $data)) {
+            $update['download_links'] = PetClaimService::normalizeDownloadLinks((string) $data['download_links']);
+        }
 
         // 改类型/版本会改变模板标识；标识必须唯一，否则激活码无法区分安装包
         $nextType = (string) ($update['pet_type'] ?? $row['pet_type']);
         $nextVer  = (string) ($update['version'] ?? $row['version']);
-        if ($nextType !== '' && $nextVer !== '') {
-            $nextKey = $nextType . '@' . $nextVer;
+        if ($nextType === '') {
+            return $this->fail('宠物类型标识不能为空');
+        }
+        if ($nextVer === '') {
+            return $this->fail('版本号不能为空，需与客户端 package.json 的 version 一致');
+        }
+        if (!preg_match('/^[A-Za-z0-9._-]{1,30}$/', $nextVer)) {
+            return $this->fail('版本号只能包含字母、数字、点、下划线和短横线');
+        }
+
+        $nextKey = $nextType . '@' . $nextVer;
+        $oldKey  = (string) $row['template_key'];
+        if ($nextKey !== $oldKey) {
+            // 模板标识是「已发出的宠物 / 激活码 / 领取链接」里保存的快照。
+            // 它一旦被引用就不能再改：改了以后，存量激活码绑的是旧标识，
+            // 新安装包带的是新标识，激活会直接报 426，等于把老客户全部锁死。
+            // 旧数据标识为空时不算「被引用」（激活校验本来就会跳过空标识），允许补齐一次。
+            if ($oldKey !== '') {
+                $used = self::keyUsage($id, $oldKey);
+                if ($used['total'] > 0) {
+                    return $this->fail(
+                        '该模板已被使用（宠物 ' . $used['pet'] . ' 个、领取链接 ' . $used['claim']
+                        . ' 条），模板标识不能再修改。需要发布新版本请重新上传安装包，'
+                        . '这样会生成一个新模板，老客户继续用原来的码。'
+                    );
+                }
+            }
+
             $duplicate = Db::name('pet_template')
                 ->where('template_key', $nextKey)
                 ->where('id', '<>', $id)
@@ -314,6 +354,35 @@ class PetTemplateController extends BaseController
         $this->log('pet-template', 'delete', '删除模板 #' . $id . '：' . $row['name']);
 
         return $this->success(null, '模板已删除');
+    }
+
+    /**
+     * 模板标识被谁引用了（宠物 / 领取链接）
+     *
+     * 宠物和领取链接都会把模板标识快照存下来（激活码跟着宠物走），
+     * 所以只要任意一处有记录，就说明这个标识已经发到外面去了。
+     */
+    private static function keyUsage(int $templateId, string $templateKey): array
+    {
+        $pet = (int) Db::name('pet')
+            ->where(function ($q) use ($templateId, $templateKey) {
+                $q->where('template_id', $templateId);
+                if ($templateKey !== '') {
+                    $q->whereOr('template_key', $templateKey);
+                }
+            })
+            ->count();
+
+        $claim = (int) Db::name('pet_claim')
+            ->where(function ($q) use ($templateId, $templateKey) {
+                $q->where('template_id', $templateId);
+                if ($templateKey !== '') {
+                    $q->whereOr('template_key', $templateKey);
+                }
+            })
+            ->count();
+
+        return ['pet' => $pet, 'claim' => $claim, 'total' => $pet + $claim];
     }
 
     /**

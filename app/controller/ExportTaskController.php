@@ -27,6 +27,10 @@ class ExportTaskController extends BaseController
         'fitness_booking'             => 'fitness.booking.list',
         'fitness_enterprise_list'     => 'fitness.enterprise.list',
         'content_csv'                 => 'content.export',
+        'pet_claim_list'              => 'pet.claim.export',
+        'pet_claim_links'             => 'pet.claim.export',
+        'pet_manage_list'             => 'pet.list',
+        'pet_word_list'               => 'pet.word.list',
     ];
 
     /**
@@ -64,14 +68,19 @@ class ExportTaskController extends BaseController
         if (!is_array($params)) {
             $params = [];
         }
+        // 领取链接需要拼完整域名；前端不该关心部署域名，由服务端补
+        if (in_array($type, ['pet_claim_list', 'pet_claim_links'], true)) {
+            $params['base_url'] = $this->request->domain();
+        }
+
         $filename = trim((string) ($data['filename'] ?? '导出文件.csv'));
         if ($filename === '') {
-            $filename = '导出文件.csv';
+            $filename = '导出文件';
         }
-        if (strtolower(substr($filename, -4)) !== '.csv') {
-            $filename .= '.csv';
-        }
+        // 扩展名由导出类型决定，前端传什么后缀都纠正成正确的那种
         $filename = basename($filename);
+        $filename = (string) preg_replace('/\.[A-Za-z0-9]{1,8}$/', '', $filename);
+        $filename .= '.' . ExportTaskService::extensionForType($type);
 
         $resourceError = $this->validateResources($type, $params);
         if ($resourceError !== null) {
@@ -140,12 +149,21 @@ class ExportTaskController extends BaseController
         $filename = str_replace(["\r", "\n", '"'], '', basename($file['filename']));
         $encoded = rawurlencode($filename);
 
+        // 按产物后缀给正确的 MIME，浏览器才不会把 xlsx 当成 csv
+        $ext = strtolower((string) pathinfo($filename, PATHINFO_EXTENSION));
+        $mimeMap = [
+            'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'txt'  => 'text/plain; charset=utf-8',
+        ];
+        $mime = $mimeMap[$ext] ?? 'text/csv; charset=utf-8';
+        $fallback = 'export.' . ($ext !== '' ? $ext : 'csv');
+
         while (ob_get_level() > 0) {
             ob_end_clean();
         }
 
-        header('Content-Type: text/csv; charset=utf-8');
-        header('Content-Disposition: attachment; filename="export.csv"; filename*=UTF-8\'\'' . $encoded);
+        header('Content-Type: ' . $mime);
+        header('Content-Disposition: attachment; filename="' . $fallback . '"; filename*=UTF-8\'\'' . $encoded);
         header('Content-Length: ' . filesize($path));
         header('Cache-Control: no-store, no-cache, must-revalidate');
         header('Pragma: public');

@@ -9,6 +9,7 @@ import Profile from './pages/Profile';
 import Points from './pages/Points';
 import MyPets from './pages/MyPets';
 import PetTemplates from './pages/PetTemplates';
+import PetClaim from './pages/PetClaim';
 import Favorites from './pages/Favorites';
 import NotFound from './pages/NotFound';
 import { UserAuthProvider, useUserAuth } from './store/UserAuthContext';
@@ -43,6 +44,8 @@ function AppRoutes() {
         <Route path="/search" element={<SearchPage />} />
         {/* 桌宠集合：只展示上架桌宠，不提供安装包下载 */}
         <Route path="/pet-templates" element={<PetTemplates />} />
+        {/* 闲鱼领取链接：免登录，链接本身就是凭证 */}
+        <Route path="/claim/:token" element={<PetClaim />} />
         <Route path="/login" element={<Login />} />
         <Route
           path="/profile"

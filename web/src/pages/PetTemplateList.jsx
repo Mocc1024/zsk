@@ -111,6 +111,7 @@ export default function PetTemplateList() {
       pet_type: row.pet_type,
       version: row.version,
       description: row.description,
+      download_links: row.download_links || '',
       content_id: row.content_id ? Number(row.content_id) : undefined,
       sort: row.sort,
       status: Number(row.status),
@@ -186,6 +187,11 @@ export default function PetTemplateList() {
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {row.template_key || `${row.pet_type}${row.version ? `@${row.version}` : ''}`}
           </Typography.Text>
+          {row.key_locked ? (
+            <Tag style={{ marginLeft: 6 }} color="orange" title="已有宠物或领取链接使用该模板，标识不可修改">
+              已锁定
+            </Tag>
+          ) : null}
         </div>
       ),
     },
@@ -373,18 +379,50 @@ export default function PetTemplateList() {
           >
             <Input maxLength={80} placeholder="如：圣诞树桌宠" />
           </Form.Item>
-          <Form.Item name="pet_type" label="宠物类型标识" extra="需与安装包内的类型一致，如 xmas-tree">
-            <Input maxLength={50} placeholder="xmas-tree" />
+          <Form.Item
+            name="pet_type"
+            label="宠物类型标识"
+            extra={
+              editing?.key_locked ? (
+                <span style={{ color: '#d4380d' }}>
+                  该模板已有 {editing.used_pets || 0} 个宠物、{editing.used_claims || 0} 条领取链接，
+                  类型标识与版本号已锁定，不能再改（改了存量激活码会全部失效）。发布新版本请重新上传安装包。
+                </span>
+              ) : (
+                '需与安装包内的类型一致，如 xmas-tree'
+              )
+            }
+          >
+            <Input maxLength={50} placeholder="xmas-tree" disabled={!!editing?.key_locked} />
           </Form.Item>
           <Form.Item
             name="version"
             label="版本号"
-            extra="必须与安装包 package.json 的 version 完全一致（如 2.0.1）；它与宠物类型一起构成模板标识，决定激活码能用在哪一个安装包上，不是仅展示用"
+            extra={
+              editing?.key_locked
+                ? '已锁定：与宠物类型一起构成模板标识，不可修改'
+                : '必须与安装包 package.json 的 version 完全一致（如 2.0.1）；它与宠物类型一起构成模板标识，决定激活码能用在哪一个安装包上，不是仅展示用'
+            }
           >
-            <Input maxLength={30} placeholder="2.0.1" />
+            <Input maxLength={30} placeholder="2.0.1" disabled={!!editing?.key_locked} />
           </Form.Item>
           <Form.Item name="description" label="一句话说明">
             <Input maxLength={255} placeholder="前台卡片上显示，可留空" />
+          </Form.Item>
+          <Form.Item
+            name="download_links"
+            label="程序下载地址（网盘）"
+            extra={
+              <>
+                每行一项：<code>名称|链接|提取码</code>，提取码可省略；也可以只贴一条链接。
+                这里的地址会显示在该模板的领取页上，买家从网盘自行下载，不走本站服务器。留空则领取页提示联系卖家。
+              </>
+            }
+          >
+            <Input.TextArea
+              rows={5}
+              placeholder={'阿里云盘|https://www.alipan.com/s/xxxx\n百度网盘|https://pan.baidu.com/s/xxxx|y27p'}
+            />
           </Form.Item>
           <Form.Item
             name="content_id"

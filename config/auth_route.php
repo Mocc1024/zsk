@@ -109,7 +109,6 @@ return [
     ['POST', 'api/pet-manage', 'pet.create'],
     ['GET', 'api/pet-manage/:id', 'pet.list'],
     ['PUT', 'api/pet-manage/:id/status', 'pet.status'],
-    ['POST', 'api/pet-manage/:id/license/rotate', 'pet.license'],
     ['PUT', 'api/pet-manage/:id/license/status', 'pet.license'],
 
     // 桌面宠物模板库（具体路径排在 api/pet-template/:id 之前）
@@ -128,6 +127,13 @@ return [
     ['PUT', 'api/pet-word/:id/status', 'pet.word.status'],
     ['PUT', 'api/pet-word/:id', 'pet.word.update'],
     ['DELETE', 'api/pet-word/:id', 'pet.word.delete'],
+
+    // 桌宠领取链接（闲鱼发卡；导出/作废是多段路径，不会命中单段路由）
+    ['GET', 'api/pet-claim', 'pet.claim.list'],
+    ['GET', 'api/pet-claim/templates', 'pet.claim.create'],
+    ['POST', 'api/pet-claim', 'pet.claim.create'],
+    ['POST', 'api/pet-claim/void', 'pet.claim.void'],
+    ['POST', 'api/pet-claim/order-no', 'pet.claim.edit'],
 
     // 等级规则
     ['GET', 'api/level', 'level.list'],

@@ -640,26 +640,6 @@ class PetService
     }
 
     /**
-     * 轮换激活码（旧码立即失效）
-     */
-    public static function rotateLicense(int $petId): array
-    {
-        $license = Db::name('pet_license')->where('pet_id', $petId)->find();
-        if (!$license) {
-            return ['ok' => false, 'msg' => '激活码不存在'];
-        }
-        $license = is_array($license) ? $license : $license->toArray();
-
-        $code = self::generateCode();
-        Db::name('pet_license')->where('id', (int) $license['id'])->update([
-            'code'        => $code,
-            'update_time' => date('Y-m-d H:i:s'),
-        ]);
-
-        return ['ok' => true, 'msg' => '激活码已重新生成，旧码立即失效', 'code' => $code];
-    }
-
-    /**
      * 等级 / 经验 / 衰减规则（前端展示说明用）
      *
      * 等级由经验直接换算，没有单独的升级曲线：

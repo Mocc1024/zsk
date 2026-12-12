@@ -68,8 +68,31 @@ class ExportRowProvider
                 return ['记录ID', '会员', '门店', '课程类型', '开始时间', '结束时间', '状态', '消课时间', '备注', '预约时间', '取消时间'];
             case 'fitness_enterprise_list':
                 return ['ID', '企业名称', '公会名称', '门店', '学员数', '企业介绍', '公会介绍', '状态', '创建时间'];
+            case 'pet_claim_list':
+                return ['ID', '批次', '状态', '模板', '宠物默认名字', '激活码', '账号', '订单号', '备注', '可激活设备', '领取时间', '领取IP', '领取链接'];
+            case 'pet_claim_links':
+                return ['领取链接'];
+            case 'pet_manage_list':
+                return ['ID', '归属用户', '昵称', '宠物名', '类型', '模板标识', '等级', '经验', '饱食度', '心情', '宠物状态', '激活码', '激活码状态', '可激活设备', '已绑定设备', '创建时间'];
+            case 'pet_word_list':
+                return ['ID', '词条内容', '绑定类型', '排序', '状态', '创建时间'];
             case 'content_csv':
                 return ContentImportExport::CSV_HEADERS;
+            default:
+                return [];
+        }
+    }
+
+    /** 各列宽度（只对 xlsx 类型有意义，其它类型返回空数组） */
+    public static function widths(string $type): array
+    {
+        switch ($type) {
+            case 'pet_claim_list':
+                return [8, 20, 12, 20, 14, 22, 12, 24, 20, 12, 20, 16, 52];
+            case 'pet_manage_list':
+                return [8, 16, 14, 18, 14, 24, 8, 10, 10, 10, 10, 22, 12, 12, 12, 20];
+            case 'pet_word_list':
+                return [8, 70, 18, 8, 8, 20];
             default:
                 return [];
         }
@@ -110,6 +133,14 @@ class ExportRowProvider
             case 'fitness_enterprise_list':
                 $query = self::enterpriseListQuery($params);
                 return (int) (clone $query)->count();
+            case 'pet_claim_list':
+                return (int) (clone PetClaimService::exportQuery($params, self::idsOf($params)))->count();
+            case 'pet_claim_links':
+                return (int) (clone PetClaimService::linksQuery($params, self::idsOf($params)))->count();
+            case 'pet_manage_list':
+                return (int) (clone self::petManageQuery($params))->count();
+            case 'pet_word_list':
+                return (int) (clone self::petWordQuery($params))->count();
             case 'content_csv':
                 $query = self::contentQuery($params);
                 return (int) (clone $query)->count();
@@ -147,6 +178,14 @@ class ExportRowProvider
                 return self::bookingChunk($params, $offset, $limit);
             case 'fitness_enterprise_list':
                 return self::enterpriseListChunk($params, $offset, $limit);
+            case 'pet_claim_list':
+                return self::petClaimChunk($params, $offset, $limit);
+            case 'pet_claim_links':
+                return self::petClaimLinkChunk($params, $offset, $limit);
+            case 'pet_manage_list':
+                return self::petManageChunk($params, $offset, $limit);
+            case 'pet_word_list':
+                return self::petWordChunk($params, $offset, $limit);
             case 'content_csv':
                 return self::contentChunk($params, $offset, $limit);
             default:
@@ -759,6 +798,166 @@ class ExportRowProvider
                 $row['views'] ?? 0,
                 $row['create_time'] ?? '',
                 $row['publish_time'] ?? '',
+            ];
+        }
+        return $data;
+    }
+
+    /** ids 参数可能是数组，也可能是逗号分隔字符串 */
+    private static function idsOf(array $params): array
+    {
+        $ids = $params['ids'] ?? [];
+        if (!is_array($ids)) {
+            $ids = explode(',', (string) $ids);
+        }
+        return array_values(array_filter(array_map('intval', $ids)));
+    }
+
+    /** 领取链接对账表分片（列顺序由 PetClaimService::exportRowCells 统一维护） */
+    private static function petClaimChunk(array $params, int $offset, int $limit): array
+    {
+        $rows = PetClaimService::exportQuery($params, self::idsOf($params))
+            ->order('c.id', 'desc')->limit($offset, $limit)->select()->toArray();
+
+        $baseUrl = (string) ($params['base_url'] ?? '');
+        $now     = time();
+        $data    = [];
+        foreach ($rows as $row) {
+            $data[] = PetClaimService::exportRowCells($row, $baseUrl, $now);
+        }
+        return $data;
+    }
+
+    /** 待领取链接纯文本分片：一行一条链接 */
+    private static function petClaimLinkChunk(array $params, int $offset, int $limit): array
+    {
+        $rows = PetClaimService::linksQuery($params, self::idsOf($params))
+            ->order('id', 'asc')->limit($offset, $limit)->select()->toArray();
+
+        $baseUrl = (string) ($params['base_url'] ?? '');
+        $data    = [];
+        foreach ($rows as $row) {
+            $data[] = [PetClaimService::link($baseUrl, (string) $row['token'])];
+        }
+        return $data;
+    }
+
+    /** 桌宠管理筛选条件（与 PetManageController::filterQuery 一致） */
+    private static function petManageQuery(array $params)
+    {
+        $query = Db::name('pet')->alias('p')
+            ->field('p.*, u.username, u.nickname, l.code AS license_code, l.status AS license_status, l.max_devices')
+            ->join('user u', 'p.user_id = u.id', 'LEFT')
+            // 激活码 1 宠 1 码（pet_license.pet_id 唯一），join 不会让行数翻倍
+            ->join('pet_license l', 'l.pet_id = p.id', 'LEFT')
+            ->whereNull('p.delete_time');
+
+        $keyword = trim((string) ($params['keyword'] ?? ''));
+        if ($keyword !== '') {
+            $query->where('u.username|u.nickname|p.name|l.code', 'like', '%' . $keyword . '%');
+        }
+
+        $petType = trim((string) ($params['pet_type'] ?? ''));
+        if ($petType !== '') {
+            $query->where('p.pet_type', $petType);
+        }
+
+        $status = $params['status'] ?? '';
+        if ($status !== '' && $status !== null) {
+            $query->where('p.status', (int) $status);
+        }
+
+        return $query;
+    }
+
+    /** 桌宠管理分片（已绑定设备数只统计当前分片） */
+    private static function petManageChunk(array $params, int $offset, int $limit): array
+    {
+        $rows = self::petManageQuery($params)
+            ->order('p.id', 'desc')->limit($offset, $limit)->select()->toArray();
+
+        $petIds = array_map('intval', array_column($rows, 'id'));
+        $deviceCounts = [];
+        if ($petIds) {
+            $countRows = Db::name('pet_device')
+                ->field('pet_id, COUNT(*) AS device_count')
+                ->whereIn('pet_id', $petIds)
+                ->where('status', 1)
+                ->group('pet_id')
+                ->select()->toArray();
+            foreach ($countRows as $countRow) {
+                $deviceCounts[(int) $countRow['pet_id']] = (int) $countRow['device_count'];
+            }
+        }
+
+        $data = [];
+        foreach ($rows as $row) {
+            $data[] = [
+                (int) $row['id'],
+                (string) ($row['username'] ?? ''),
+                (string) ($row['nickname'] ?? ''),
+                (string) $row['name'],
+                (string) $row['pet_type'],
+                (string) ($row['template_key'] ?? ''),
+                (int) $row['level'],
+                (int) $row['exp'],
+                (int) $row['hunger'],
+                (int) $row['mood'],
+                (int) $row['status'] === PetService::STATUS_NORMAL ? '正常' : '停用',
+                (string) ($row['license_code'] ?? ''),
+                (int) ($row['license_status'] ?? 0) === 1 ? '启用' : '停用',
+                (int) ($row['max_devices'] ?? 0),
+                $deviceCounts[(int) $row['id']] ?? 0,
+                (string) ($row['create_time'] ?? ''),
+            ];
+        }
+        return $data;
+    }
+
+    /** 桌宠词库筛选条件（与 PetWordController::filterQuery 一致） */
+    private static function petWordQuery(array $params)
+    {
+        $query = Db::name('pet_word')->whereNull('delete_time');
+
+        $keyword = trim((string) ($params['keyword'] ?? ''));
+        if ($keyword !== '') {
+            $query->where('content', 'like', '%' . $keyword . '%');
+        }
+
+        $petType = trim((string) ($params['pet_type'] ?? ''));
+        if ($petType === '__all__') {
+            $query->where('pet_type', '');
+        } elseif ($petType !== '') {
+            $query->where('pet_type', $petType);
+        }
+
+        $status = $params['status'] ?? '';
+        if ($status !== '' && $status !== null) {
+            $query->where('status', (int) $status);
+        }
+
+        return $query;
+    }
+
+    /** 桌宠词库分片 */
+    private static function petWordChunk(array $params, int $offset, int $limit): array
+    {
+        $rows = self::petWordQuery($params)
+            ->order('sort', 'desc')
+            ->order('id', 'desc')
+            ->limit($offset, $limit)
+            ->select()->toArray();
+
+        $data = [];
+        foreach ($rows as $row) {
+            $petType = trim((string) $row['pet_type']);
+            $data[] = [
+                (int) $row['id'],
+                (string) $row['content'],
+                $petType === '' ? '全部模板通用' : $petType,
+                (int) $row['sort'],
+                (int) $row['status'] === 1 ? '启用' : '停用',
+                (string) ($row['create_time'] ?? ''),
             ];
         }
         return $data;

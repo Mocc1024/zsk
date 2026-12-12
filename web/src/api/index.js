@@ -23,7 +23,13 @@ export const dashboardApi = {
   index: () => request.get('/dashboard'),
 };
 
-/** 异步导出任务 */
+/**
+ * 异步导出任务
+ *
+ * 后台所有导出都走这里：建任务 → 轮询进度 → 点「完成」拿票据下载。
+ * 桌宠相关类型：pet_manage_list（桌宠管理）、pet_word_list（词库）、
+ * pet_claim_list（领取链接 Excel）、pet_claim_links（领取链接纯文本）。
+ */
 export const exportTaskApi = {
   create: (data) => request.post('/export/task', data),
   status: (taskId) => request.get(`/export/task/${taskId}`),
@@ -62,8 +68,8 @@ export const petManageApi = {
   create: (data) => request.post('/pet-manage', data),
   detail: (id) => request.get(`/pet-manage/${id}`),
   setStatus: (id, status) => request.put(`/pet-manage/${id}/status`, { status }),
-  rotateLicense: (id) => request.post(`/pet-manage/${id}/license/rotate`),
   setLicenseStatus: (id, status) => request.put(`/pet-manage/${id}/license/status`, { status }),
+  // 导出：exportTaskApi.create({ type: 'pet_manage_list', params, filename })
 };
 
 /** 桌宠成长规则（经验 / 冷却 / 自然衰减 / 升级，存在 zsk_setting） */
@@ -81,13 +87,30 @@ export const petWordApi = {
   update: (id, data) => request.put(`/pet-word/${id}`, data),
   setStatus: (id, status) => request.put(`/pet-word/${id}/status`, { status }),
   remove: (id) => request.delete(`/pet-word/${id}`),
+  // 导出：exportTaskApi.create({ type: 'pet_word_list', params, filename })
+};
+
+/**
+ * 桌宠领取链接（闲鱼发卡）
+ *
+ * 闲鱼个人卖家没有订单 API，所以反过来：先批量生成一次性链接当卡密，
+ * 导入闲鱼「自动发货 → 卡密」或阿奇索等工具，付款后由平台自动发一条给买家。
+ */
+export const petClaimApi = {
+  list: (params) => request.get('/pet-claim', { params }),
+  create: (data) => request.post('/pet-claim', data),
+  /** 生成时可选模板（挂 pet.claim.create 权限，不依赖 pet.create） */
+  templates: () => request.get('/pet-claim/templates'),
+  // 导出：exportTaskApi.create({ type: 'pet_claim_list' | 'pet_claim_links', params, filename })
+  voidLinks: (ids) => request.post('/pet-claim/void', { ids }),
+  /** 修改单条链接的第三方订单号（传空字符串表示清空） */
+  updateOrderNo: (id, orderNo) => request.post('/pet-claim/order-no', { id, order_no: orderNo }),
 };
 
 /**
  * 桌宠模板库（后台上传 exe / 启停 / 编辑 / 删除）
  * 安装包可能上百 MB，上传请求单独放宽超时。
- */
-export const petTemplateApi = {
+ */export const petTemplateApi = {
   list: (params) => request.get('/pet-template', { params }),
   /** 新增宠物 / 发码时只允许选这里返回的启用模板 */
   enabled: () => request.get('/pet-template/enabled'),

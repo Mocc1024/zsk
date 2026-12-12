@@ -5,6 +5,7 @@ namespace app\controller;
 
 use app\BaseController;
 use app\service\ContentReader;
+use app\service\PetClaimService;
 use app\service\Setting;
 use app\service\UploadService;
 use think\facade\Db;
@@ -80,13 +81,17 @@ class PetTemplateFrontController extends BaseController
      */
     public function download($id = 0)
     {
-        // 前台已改为只展示：默认关闭下载，避免安装包被直接拿走；
-        // 需要临时恢复时把 zsk_setting 里 pet.template_public_download 设为 1。
-        if (!self::publicDownloadEnabled()) {
+        $id = (int) ($id ?: $this->input('id', 0));
+
+        // 前台默认只展示：避免安装包被直接拿走。
+        // 但通过领取链接买下的买家必须能直接下到对应模板的安装包，
+        // 所以带 ?claim=<token> 且该链接已领取、模板对得上时单独放行。
+        // 需要临时全量开放时把 zsk_setting 里 pet.template_public_download 设为 1。
+        $claimToken = trim((string) $this->input('claim', ''));
+        if (!self::publicDownloadEnabled() && !PetClaimService::allowsDownload($claimToken, $id)) {
             return $this->fail('安装包暂不对外开放下载，请联系卖家获取', 1, null, 404);
         }
 
-        $id  = (int) ($id ?: $this->input('id', 0));
         $row = Db::name('pet_template')
             ->where('id', $id)
             ->where('status', 1)

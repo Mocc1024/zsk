@@ -47,6 +47,23 @@ class PetController extends BaseController
             ];
         }
 
+        // 激活码停用 / 过期必须立即生效，不能等 access token 过期（默认 7 天）后
+        // 重新激活才拒绝。这里用独立状态码 451，避免客户端把 403 当成「设备已解绑」
+        // 而清空本地激活信息（清掉以后用户还得重新找回激活码）。
+        $license = Db::name('pet_license')
+            ->field('status,expire_time')
+            ->where('pet_id', $petId)
+            ->find();
+        if (!$license) {
+            return ['code' => 451, 'msg' => '该宠物没有激活码，请联系卖家'];
+        }
+        if ((int) $license['status'] !== 1) {
+            return ['code' => 451, 'msg' => '激活码已被停用，请联系卖家'];
+        }
+        if (!empty($license['expire_time']) && strtotime((string) $license['expire_time']) < time()) {
+            return ['code' => 451, 'msg' => '激活码已过期，请联系卖家'];
+        }
+
         // 令牌绑定的模板必须与宠物所属模板一致：
         // 拿 A 模板的令牌去驱动 B 模板的宠物直接拒绝（老安装包令牌没有该字段，沿用旧逻辑放行）
         $tokenKey = trim((string) ($payload['template_key'] ?? ''));

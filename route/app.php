@@ -146,13 +146,12 @@ Route::group('api', function () {
         Route::post('user-manage/:id/restore', '\app\controller\UserManageController@restore');
 
         // 桌面宠物（后台发码与管理）
-        // 具体路径（license/rotate、license/status）排在 pet-manage/:id 之后也不会冲突：
-        // 它们是多段路径，不会命中单段 :id。
+        // 具体路径（license/status）排在 pet-manage/:id 之后也不会冲突：
+        // 它是多段路径，不会命中单段 :id。
         Route::get('pet-manage', '\app\controller\PetManageController@index');
         Route::post('pet-manage', '\app\controller\PetManageController@save');
         Route::get('pet-manage/:id', '\app\controller\PetManageController@read');
         Route::put('pet-manage/:id/status', '\app\controller\PetManageController@status');
-        Route::post('pet-manage/:id/license/rotate', '\app\controller\PetManageController@rotateLicense');
         Route::put('pet-manage/:id/license/status', '\app\controller\PetManageController@licenseStatus');
 
         // 成长规则（经验 / 冷却 / 衰减 / 升级；存在 zsk_setting，group=pet）
@@ -175,6 +174,13 @@ Route::group('api', function () {
         Route::put('pet-word/:id/status', '\app\controller\PetWordController@status');
         Route::put('pet-word/:id', '\app\controller\PetWordController@update');
         Route::delete('pet-word/:id', '\app\controller\PetWordController@delete');
+
+        // 桌宠领取链接（闲鱼发卡：批量生成一次性链接，导入闲鱼自动发货的卡密库）
+        Route::get('pet-claim', '\app\controller\PetClaimManageController@index');
+        Route::get('pet-claim/templates', '\app\controller\PetClaimManageController@templates');
+        Route::post('pet-claim', '\app\controller\PetClaimManageController@create');
+        Route::post('pet-claim/void', '\app\controller\PetClaimManageController@void');
+        Route::post('pet-claim/order-no', '\app\controller\PetClaimManageController@updateOrderNo');
 
         // 等级规则
         Route::get('level', '\app\controller\LevelController@index');
@@ -303,6 +309,12 @@ Route::group('api/front', function () {
     // 此刻调用方还没有令牌，必须免鉴权（与登录同一层）
     Route::post('pet/activate', '\app\controller\PetController@activate');
 
+    // 闲鱼领取链接：买家拿到链接时还没有账号，靠 token 做凭据，必须免鉴权
+    // 具体路径排在 :token 之前，避免被单段路由抢先
+    Route::get('pet-claim/:token', '\app\controller\PetClaimController@info');
+    Route::post('pet-claim/:token/claim', '\app\controller\PetClaimController@claim');
+    Route::post('pet-claim/:token/view', '\app\controller\PetClaimController@view');
+
     // 桌宠安装包模板：前台所有人可看可下载（安装包本身不含激活码）
     Route::get('pet-templates', '\app\controller\PetTemplateFrontController@index');
     // GET|HEAD：下载器和浏览器会用 HEAD 先取文件大小/是否支持断点，再发 Range 请求
@@ -362,3 +374,17 @@ Route::group('api/open', function () {
     Route::get('contents', '\app\controller\OpenController@contents');
     Route::get('content/:id', '\app\controller\OpenController@content');
 })->middleware(\app\middleware\OpenAuth::class);
+
+// ---- 闲管家「虚拟货源」协议：闲管家 → 本站 ----
+// 鉴权靠 Query 里的 mch_id / timestamp / sign，见 app\service\XianyuOpenService。
+// 闲管家后台「货源授权信息 → 接口网关」填 https://你的域名/api/xianyu
+Route::group('api/xianyu', function () {
+    // 平台信息 / 商户信息是「保存货源授权信息」时的连通性校验，管家用 POST，
+    // 这里同时放行 GET，方便直接用浏览器打开自查路由是否生效（GET 无签名会返回 401 JSON）。
+    Route::rule('goofish/open/info', '\app\controller\XianyuOpenController@platformInfo')->method('GET|POST');
+    Route::rule('goofish/user/info', '\app\controller\XianyuOpenController@merchantInfo')->method('GET|POST');
+    Route::post('goofish/goods/list', '\app\controller\XianyuOpenController@goodsList');
+    Route::post('goofish/goods/detail', '\app\controller\XianyuOpenController@goodsDetail');
+    Route::post('goofish/order/purchase/create', '\app\controller\XianyuOpenController@createOrder');
+    Route::post('goofish/order/detail', '\app\controller\XianyuOpenController@orderDetail');
+});

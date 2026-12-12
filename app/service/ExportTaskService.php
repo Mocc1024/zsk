@@ -37,6 +37,27 @@ class ExportTaskService
 
     private const TYPE_LESSON_DETAIL = 'fitness_member_lesson_detail';
 
+    /**
+     * 非 CSV 交付类型
+     *
+     * xlsx：处理过程中把每行写成 JSONL 缓存（task_x.rows），完成时用 XlsxWriter 整本生成，
+     *       这样既有真实进度，又能保留表头样式/列宽/文本单元格；
+     * txt：直接按行写文本，完成后就是最终文件。
+     * 未列出的类型仍走原来的 CSV 流式追加。
+     */
+    private const RICH_FORMATS = [
+        'pet_claim_list'  => ['format' => 'xlsx', 'sheet' => '领取链接'],
+        'pet_manage_list' => ['format' => 'xlsx', 'sheet' => '桌宠'],
+        'pet_word_list'   => ['format' => 'xlsx', 'sheet' => '词库'],
+        'pet_claim_links' => ['format' => 'txt'],
+    ];
+
+    /** 任务产物扩展名：csv / xlsx / txt */
+    public static function extensionForType(string $type): string
+    {
+        return (string) (self::RICH_FORMATS[$type]['format'] ?? 'csv');
+    }
+
     /** 创建前的限流校验；返回错误文案或 null */
     public static function createLimitError(int $userId): ?string
     {
@@ -241,10 +262,12 @@ class ExportTaskService
             ExportRowProvider::setLessonDetailCache(self::loadLessonCache($taskId));
 
             $params = self::paramsOf($task);
+            $format = self::extensionForType((string) $task['type']);
 
             if ((string) ($task['file_path'] ?? '') === '') {
                 $total = ExportRowProvider::count((string) $task['type'], $params);
-                $path = self::dir() . DIRECTORY_SEPARATOR . 'task_' . $taskId . '.csv';
+                $ext = $format === 'csv' ? 'csv' : ($format === 'txt' ? 'txt' : 'rows');
+                $path = self::dir() . DIRECTORY_SEPARATOR . 'task_' . $taskId . '.' . $ext;
                 if (is_file($path)) {
                     @unlink($path);
                 }
@@ -252,8 +275,10 @@ class ExportTaskService
                 if (!$handle) {
                     throw new \RuntimeException('导出文件创建失败');
                 }
-                fwrite($handle, "\xEF\xBB\xBF");
-                fputcsv($handle, array_map([self::class, 'csvCell'], ExportRowProvider::headers((string) $task['type'])));
+                if ($format === 'csv') {
+                    fwrite($handle, "\xEF\xBB\xBF");
+                    fputcsv($handle, array_map([self::class, 'csvCell'], ExportRowProvider::headers((string) $task['type'])));
+                }
                 fclose($handle);
 
                 Db::name(self::TABLE)->where('id', $taskId)->update([
@@ -267,7 +292,12 @@ class ExportTaskService
                     return;
                 }
                 if ((int) $task['total'] <= 0) {
-                    self::finish($taskId);
+                    // CSV 允许导出空表（只有表头）；xlsx/txt 空文件没有意义，直接失败
+                    if ($format === 'csv') {
+                        self::finish($taskId);
+                    } else {
+                        self::fail($taskId, '当前筛选条件下没有可导出的记录');
+                    }
                     return;
                 }
             }
@@ -292,7 +322,14 @@ class ExportTaskService
                 throw new \RuntimeException('导出文件打开失败');
             }
             foreach ($rows as $row) {
-                fputcsv($handle, array_map([self::class, 'csvCell'], $row));
+                if ($format === 'csv') {
+                    fputcsv($handle, array_map([self::class, 'csvCell'], $row));
+                } elseif ($format === 'txt') {
+                    fwrite($handle, (string) ($row[0] ?? '') . "\n");
+                } else {
+                    // xlsx：先落 JSONL，完成时整本生成，避免边写边改压缩包
+                    fwrite($handle, json_encode(array_values($row), JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) . "\n");
+                }
             }
             fclose($handle);
 
@@ -364,6 +401,19 @@ class ExportTaskService
             self::fail($taskId, '导出文件生成失败');
             return;
         }
+
+        // xlsx 类型此时 file_path 还是 .rows 行缓存，先合成真正的表格
+        $rowsPath = '';
+        if (self::extensionForType((string) $task['type']) === 'xlsx') {
+            $xlsxPath = self::buildXlsx($task, $path);
+            if ($xlsxPath === null) {
+                self::fail($taskId, '导出文件生成失败');
+                return;
+            }
+            $rowsPath = $path;
+            $path     = $xlsxPath;
+        }
+
         $token = bin2hex(random_bytes(24));
         $now = date('Y-m-d H:i:s');
         // 条件更新保证多个并发 finish 只有一个能签发票据
@@ -374,6 +424,7 @@ class ExportTaskService
                 'status'      => self::STATUS_SUCCESS,
                 'percent'     => 100,
                 'processed'   => (int) $task['total'],
+                'file_path'   => $path,
                 'error'       => '',
                 'processing_until'      => null,
                 'download_token'        => $token,
@@ -385,6 +436,57 @@ class ExportTaskService
             // 另一请求已先完成，保留其票据
             return;
         }
+        if ($rowsPath !== '' && is_file($rowsPath)) {
+            @unlink($rowsPath);
+        }
+    }
+
+    /**
+     * 把 JSONL 行缓存合成 .xlsx
+     *
+     * 只读一次行缓存、一次生成，返回最终文件路径；失败返回 null，由调用方置失败。
+     */
+    private static function buildXlsx(array $task, string $rowsPath): ?string
+    {
+        $type = (string) $task['type'];
+
+        $handle = fopen($rowsPath, 'rb');
+        if (!$handle) {
+            return null;
+        }
+        $rows = [];
+        while (($line = fgets($handle)) !== false) {
+            $line = trim($line);
+            if ($line === '') {
+                continue;
+            }
+            $cells = json_decode($line, true);
+            if (is_array($cells)) {
+                $rows[] = $cells;
+            }
+        }
+        fclose($handle);
+
+        $sheet = (string) (self::RICH_FORMATS[$type]['sheet'] ?? 'Sheet1');
+        $final = substr($rowsPath, -5) === '.rows'
+            ? substr($rowsPath, 0, -5) . '.xlsx'
+            : $rowsPath . '.xlsx';
+
+        try {
+            $binary = XlsxWriter::build(
+                ExportRowProvider::headers($type),
+                $rows,
+                $sheet,
+                ExportRowProvider::widths($type)
+            );
+        } catch (\Throwable $e) {
+            return null;
+        }
+
+        if (file_put_contents($final, $binary) === false) {
+            return null;
+        }
+        return $final;
     }
 
     private static function fail(int $taskId, string $message): void

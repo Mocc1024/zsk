@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -16,10 +16,12 @@ import {
   Typography,
   message,
 } from 'antd';
-import { Link } from 'react-router-dom';
-import { petManageApi, petTemplateApi, userManageApi } from '../api';
+import { FileExcelOutlined } from '@ant-design/icons';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { exportTaskApi, petManageApi, petTemplateApi, userManageApi } from '../api';
 import { useAuth } from '../store/AuthContext';
 import { ENABLE_OPTIONS } from '../utils/constants';
+import { runExport } from '../utils/export';
 
 /** 宠物状态：1 正常 / 0 停用 */
 const petStatusTag = (status) =>
@@ -32,23 +34,38 @@ const licenseStatusTag = (status) =>
 /**
  * 桌面宠物管理
  *
- * 业务流程：用户下单 → 管理员在这里为该用户创建宠物 → 拿到一次性的激活码
+ * 业务流程：用户下单 → 管理员在这里为该用户创建宠物 → 拿到激活码
  * → 把安装包和激活码发给用户 → 用户在自己电脑上输入激活码，成长数据存在服务端。
  *
- * 激活码只在「新建 / 轮换」的响应里出现一次明文，列表只显示脱敏值，
- * 所以这两个操作必须用弹窗把明文显著展示并支持复制。
+ * 新建后弹窗会显著展示明文并支持复制；列表和「详情」里也都直接显示当前激活码。
  */
 export default function PetManageList() {
   const { hasPermission } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  /**
+   * 从「领取链接」页点激活码会带 ?keyword=激活码&focus=宠物ID 进来，
+   * 这里把它当成初始筛选条件，做到「点一下就直接看到这一条」。
+   */
+  const jump = useMemo(() => {
+    const params = new URLSearchParams(location.search);
+    return { keyword: params.get('keyword') || '', focus: params.get('focus') || '' };
+  }, [location.search]);
+
   const [list, setList] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [loading, setLoading] = useState(false);
+  const [focusId, setFocusId] = useState(jump.focus);
 
   // 输入框与「已生效的查询条件」分开：否则每敲一个字都触发一次请求
-  const [draft, setDraft] = useState({ keyword: '', pet_type: '', status: '' });
-  const [query, setQuery] = useState({ keyword: '', pet_type: '', status: '' });
+  const [draft, setDraft] = useState({ keyword: jump.keyword, pet_type: '', status: '' });
+  const [query, setQuery] = useState({ keyword: jump.keyword, pet_type: '', status: '' });
+
+  // 只有还在看跳转词时才保留提示与高亮；管理员改了查询条件后它们就该消失
+  const jumping = jump.keyword !== '' && query.keyword === jump.keyword;
 
   const [editing, setEditing] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -83,6 +100,18 @@ export default function PetManageList() {
   useEffect(() => {
     loadList();
   }, [loadList]);
+
+  // 地址栏参数变化（包括点「查看全部宠物」清空）时同步筛选条件。
+  // 首次进来 lastSearch 与当前一致，直接跳过，不会多发一次请求。
+  const lastSearch = useRef(location.search);
+  useEffect(() => {
+    if (lastSearch.current === location.search) return;
+    lastSearch.current = location.search;
+    setDraft((d) => ({ ...d, keyword: jump.keyword }));
+    setQuery((q) => ({ ...q, keyword: jump.keyword }));
+    setFocusId(jump.focus);
+    setPage(1);
+  }, [jump, location.search]);
 
   /**
    * 用户下拉：拉全部未删除的用户
@@ -183,21 +212,35 @@ export default function PetManageList() {
     }
   };
 
+  /**
+   * 导出 Excel：按当前已生效的筛选条件导出全部宠物（不只是当前页）
+   * 和后台其它导出统一：建分片任务 → 弹窗看进度 → 点「完成」再下载。
+   */
+  const handleExportExcel = () => {
+    const filename = `桌宠管理-${Date.now()}.xlsx`;
+
+    return runExport(
+      () => exportTaskApi.create({
+        type: 'pet_manage_list',
+        params: {
+          keyword: query.keyword.trim() || undefined,
+          pet_type: query.pet_type.trim() || undefined,
+          status: query.status === '' ? undefined : query.status,
+        },
+        filename,
+      }),
+      filename,
+      { successMessage: (res) => `已导出 ${res.total ?? 0} 条宠物` },
+    ).catch(() => {
+      // 错误提示已由拦截器统一处理
+    });
+  };
+
   const handleLicenseStatus = async (row) => {
     const next = Number(row.license_status) === 1 ? 0 : 1;
     try {
       await petManageApi.setLicenseStatus(row.id, next);
       message.success(next === 1 ? '激活码已启用' : '激活码已停用');
-      loadList();
-    } catch (e) {
-      // 错误提示已由拦截器统一处理
-    }
-  };
-
-  const handleRotate = async (row) => {
-    try {
-      const res = await petManageApi.rotateLicense(row.id);
-      setCodeTip({ title: '激活码已轮换，旧码立即失效', code: res.data.code });
       loadList();
     } catch (e) {
       // 错误提示已由拦截器统一处理
@@ -266,7 +309,7 @@ export default function PetManageList() {
       {
         title: '激活码',
         key: 'license',
-        width: 150,
+        width: 200,
         render: (_, row) => (
           <div style={{ lineHeight: 1.45 }}>
             <Typography.Text code style={{ fontSize: 12 }}>
@@ -327,24 +370,6 @@ export default function PetManageList() {
                 {Number(row.license_status) === 1 ? '停用码' : '启用码'}
               </Button>
             )}
-            {hasPermission('pet.license') && (
-              <Button
-                type="link"
-                size="small"
-                danger
-                onClick={() =>
-                  Modal.confirm({
-                    title: '确认重新生成激活码？',
-                    content: '旧激活码立即失效，已激活的电脑不受影响，但换机时只能用新码',
-                    okText: '确认轮换',
-                    cancelText: '取消',
-                    onOk: () => handleRotate(row),
-                  })
-                }
-              >
-                轮换
-              </Button>
-            )}
           </Space>
         ),
       },
@@ -359,23 +384,37 @@ export default function PetManageList() {
       <Card
         title="桌面宠物"
         extra={
-          hasPermission('pet.create') && (
-            <Button type="primary" onClick={openCreate}>
-              新增宠物 / 发码
-            </Button>
-          )
+          <Space>
+            {hasPermission('pet.list') && (
+              <Button icon={<FileExcelOutlined />} onClick={handleExportExcel} disabled={!list.length}>
+                导出 Excel
+              </Button>
+            )}
+            {hasPermission('pet.create') && (
+              <Button type="primary" onClick={openCreate}>
+                新增宠物 / 发码
+              </Button>
+            )}
+          </Space>
         }
       >
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginBottom: 16 }}
-          message="激活码只在新建或轮换时明文显示一次，请及时复制发给用户；用户换电脑时可在网站「我的桌宠」里自助查看当前激活码。"
-        />
+        {jumping && (
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 12 }}
+            message={`正在定位激活码 ${jump.keyword} 对应的宠物（从「领取链接」页跳转）`}
+            action={
+              <Button size="small" type="link" onClick={() => navigate('/pet', { replace: true })}>
+                查看全部宠物
+              </Button>
+            }
+          />
+        )}
         <Space wrap style={{ marginBottom: 16 }}>
           <Input
             allowClear
-            placeholder="用户名 / 昵称 / 宠物名"
+            placeholder="用户名 / 昵称 / 宠物名 / 激活码"
             style={{ width: 220 }}
             value={draft.keyword}
             onChange={(e) => setDraft((d) => ({ ...d, keyword: e.target.value }))}
@@ -437,6 +476,7 @@ export default function PetManageList() {
           loading={loading}
           columns={columns}
           dataSource={list}
+          rowClassName={(row) => (jumping && focusId && String(row.id) === String(focusId) ? 'row-focus' : '')}
           locale={{ emptyText: <Empty description="还没有宠物，点右上角新增并给用户发码" /> }}
           pagination={{
             current: page,
@@ -527,7 +567,7 @@ export default function PetManageList() {
           type="warning"
           showIcon
           style={{ marginBottom: 12 }}
-          message="激活码仅显示这一次，关闭后无法再次查看（可随时轮换生成新的）"
+          message="请及时复制并通过自己的渠道发给用户，激活码后续可在宠物详情里查看。"
         />
         <p style={{ marginBottom: 4 }}>激活码</p>
         <Typography.Paragraph copyable={{ text: codeTip?.code }}>

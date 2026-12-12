@@ -324,15 +324,23 @@ export default function MyPets() {
         <div className="pet-modal-mask" onClick={() => setCodeTip(null)}>
           <div className="pet-modal" onClick={(e) => e.stopPropagation()}>
             <h2 className="pet-modal-title">{codeTip.pet.name} 的激活码</h2>
-            <p className="placeholder" style={{ marginTop: 0 }}>
-              在新电脑安装客户端后，把下面的码粘贴到激活框即可。同一个码最多绑定{' '}
-              {codeTip.license.maxDevices} 台电脑。
-            </p>
+            {Number(codeTip.license.status) === 0 ? (
+              <p className="placeholder" style={{ marginTop: 0, color: '#d4380d' }}>
+                这个激活码已被停用，无法再用于激活新电脑；已激活的电脑也会停止工作。如有疑问请联系卖家。
+              </p>
+            ) : (
+              <p className="placeholder" style={{ marginTop: 0 }}>
+                在新电脑安装客户端后，把下面的码粘贴到激活框即可。同一个码最多绑定{' '}
+                {codeTip.license.maxDevices} 台电脑。
+              </p>
+            )}
             <div className="pet-code">{codeTip.license.code}</div>
             <div className="pet-modal-actions">
-              <button type="button" className="btn btn-primary" onClick={() => copyCode(codeTip.license.code)}>
-                复制激活码
-              </button>
+              {Number(codeTip.license.status) === 0 ? null : (
+                <button type="button" className="btn btn-primary" onClick={() => copyCode(codeTip.license.code)}>
+                  复制激活码
+                </button>
+              )}
               <button type="button" className="btn" onClick={() => setCodeTip(null)}>
                 关闭
               </button>

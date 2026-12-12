@@ -25,6 +25,7 @@ const PetManageList = lazy(() => import('./pages/PetManageList'));
 const PetConfig = lazy(() => import('./pages/PetConfig'));
 const PetTemplateList = lazy(() => import('./pages/PetTemplateList'));
 const PetWordList = lazy(() => import('./pages/PetWordList'));
+const PetClaimList = lazy(() => import('./pages/PetClaimList'));
 const InteractManage = lazy(() => import('./pages/InteractManage'));
 const Security = lazy(() => import('./pages/Security'));
 const Profile = lazy(() => import('./pages/Profile'));
@@ -99,6 +100,8 @@ function AppRoutes() {
         <Route path="pet/template" element={<PetTemplateList />} />
         {/* 词库管理：路径与后台菜单 path 一致（菜单 path = /pet/word） */}
         <Route path="pet/word" element={<PetWordList />} />
+        {/* 领取链接：路径与后台菜单 path 一致（菜单 path = /pet/claim） */}
+        <Route path="pet/claim" element={<PetClaimList />} />
         {/* 全民健身：路径与后台菜单 path 一致 */}
         <Route path="fitness/stat" element={<FitnessStat />} />
         <Route path="fitness/store" element={<FitnessStore />} />

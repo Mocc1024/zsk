@@ -14,10 +14,11 @@ import {
   Typography,
   message,
 } from 'antd';
-import { PlusOutlined } from '@ant-design/icons';
-import { petWordApi } from '../api';
+import { FileExcelOutlined, PlusOutlined } from '@ant-design/icons';
+import { exportTaskApi, petWordApi } from '../api';
 import { useAuth } from '../store/AuthContext';
 import { ENABLE_OPTIONS } from '../utils/constants';
+import { runExport } from '../utils/export';
 
 const statusTag = (status) =>
   Number(status) === 1 ? <Tag color="green">启用</Tag> : <Tag color="default">停用</Tag>;
@@ -89,6 +90,27 @@ export default function PetWordList() {
     { label: '全部模板通用', value: ALL_TYPES },
     ...types.map((t) => ({ label: t, value: t })),
   ];
+
+  /** 导出 Excel：按当前已生效的筛选条件导出全部词条（不只是当前页） */
+  const handleExportExcel = () => {
+    const filename = `桌宠词库-${Date.now()}.xlsx`;
+
+    return runExport(
+      () => exportTaskApi.create({
+        type: 'pet_word_list',
+        params: {
+          keyword: query.keyword.trim() || undefined,
+          pet_type: query.pet_type || undefined,
+          status: query.status === '' ? undefined : query.status,
+        },
+        filename,
+      }),
+      filename,
+      { successMessage: (res) => `已导出 ${res.total ?? 0} 条词条` },
+    ).catch(() => {
+      // 错误提示已由拦截器统一处理
+    });
+  };
 
   const openCreate = () => {
     setEditing({});
@@ -216,11 +238,18 @@ export default function PetWordList() {
     <Card
       title="桌宠词库"
       extra={
-        hasPermission('pet.word.create') && (
-          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-            新增词条
-          </Button>
-        )
+        <Space>
+          {hasPermission('pet.word.list') && (
+            <Button icon={<FileExcelOutlined />} onClick={handleExportExcel} disabled={!list.length}>
+              导出 Excel
+            </Button>
+          )}
+          {hasPermission('pet.word.create') && (
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+              新增词条
+            </Button>
+          )}
+        </Space>
       }
     >
       <Alert
@@ -291,6 +320,7 @@ export default function PetWordList() {
           pageSize,
           total,
           showSizeChanger: true,
+          showTotal: (t) => `共 ${t} 条词`,
           onChange: (p, s) => {
             setPage(p);
             setPageSize(s);

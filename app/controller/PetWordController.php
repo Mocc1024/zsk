@@ -21,14 +21,13 @@ class PetWordController extends BaseController
     private const MAX_LEN = 255;
 
     /**
-     * 词条列表（支持关键词 / 绑定类型 / 状态筛选）
+     * 列表筛选条件
+     *
+     * 导出已迁到分片任务（ExportRowProvider::petWordQuery），筛选字段保持一致；
+     * 加/改筛选条件时两处一起改。
      */
-    public function index()
+    private function filterQuery()
     {
-        $this->checkPermission('pet.word.list');
-
-        [$page, $limit] = $this->pageInfo();
-
         $query = Db::name('pet_word')->whereNull('delete_time');
 
         $keyword = trim((string) $this->input('keyword', ''));
@@ -49,6 +48,20 @@ class PetWordController extends BaseController
         if ($status !== '' && $status !== null) {
             $query->where('status', (int) $status);
         }
+
+        return $query;
+    }
+
+    /**
+     * 词条列表（支持关键词 / 绑定类型 / 状态筛选）
+     */
+    public function index()
+    {
+        $this->checkPermission('pet.word.list');
+
+        [$page, $limit] = $this->pageInfo();
+
+        $query = $this->filterQuery();
 
         $total = (int) (clone $query)->count();
         $list  = $query->order('sort', 'desc')->order('id', 'desc')

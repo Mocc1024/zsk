@@ -62,6 +62,19 @@ export const petTemplateApi = {
   list: () => request.get('/front/pet-templates'),
 };
 
+/**
+ * 闲鱼领取链接（免登录）
+ *
+ * 买家从闲鱼拿到 /claim/<token>，打开即建账号、建宠物、发激活码。
+ * token 本身就是查看凭证；已领取后，任何拿到这条链接的人都可以查看领取信息。
+ */
+export const petClaimApi = {
+  // 领取状态必须实时：加随机参数避免浏览器缓存旧的「待领取」状态
+  info: (token) => request.get(`/front/pet-claim/${token}`, { params: { _: Date.now() } }),
+  claim: (token) => request.post(`/front/pet-claim/${token}/claim`),
+  view: (token) => request.post(`/front/pet-claim/${token}/view`),
+};
+
 /** 签到 / 积分 / 等级（M3.6） */
 export const pointApi = {
   signin: () => request.post('/front/signin'),

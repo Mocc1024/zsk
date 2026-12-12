@@ -8,7 +8,7 @@ use app\service\PetService;
 use think\facade\Db;
 
 /**
- * 后台：桌面宠物管理（发码 / 启停 / 轮换激活码）
+ * 后台：桌面宠物管理（发码 / 启停 / 启停激活码）
  *
  * 与 C 端 PetController 分工：
  *   · 这里由管理员在后台为用户创建宠物并拿到激活码（明文只出现一次，请转告用户）
@@ -17,22 +17,24 @@ use think\facade\Db;
 class PetManageController extends BaseController
 {
     /**
-     * 列表（分页 + 关键字 + 宠物类型 + 状态）
+     * 列表筛选条件
+     *
+     * 导出已迁到分片任务（ExportRowProvider::petManageQuery），筛选字段保持一致；
+     * 加/改筛选条件时两处一起改，否则「列表看到什么」和「导出得到什么」会对不上。
      */
-    public function index()
+    private function filterQuery()
     {
-        $this->checkPermission('pet.list');
-
-        [$page, $limit] = $this->pageInfo();
-
         $query = Db::name('pet')->alias('p')
             ->field('p.*, u.username, u.nickname')
             ->join('user u', 'p.user_id = u.id', 'LEFT')
+            // 激活码是 1 宠 1 码（pet_license 上有唯一键），join 不会让行数翻倍；
+            // 这样关键词可以直接按激活码搜，领取链接页点激活码跳过来才能定位到宠物
+            ->join('pet_license l', 'l.pet_id = p.id', 'LEFT')
             ->whereNull('p.delete_time');
 
         $keyword = trim((string) $this->input('keyword', ''));
         if ($keyword !== '') {
-            $query->where('u.username|u.nickname|p.name', 'like', '%' . $keyword . '%');
+            $query->where('u.username|u.nickname|p.name|l.code', 'like', '%' . $keyword . '%');
         }
 
         $petType = trim((string) $this->input('pet_type', ''));
@@ -44,6 +46,20 @@ class PetManageController extends BaseController
         if ($status !== '' && $status !== null) {
             $query->where('p.status', (int) $status);
         }
+
+        return $query;
+    }
+
+    /**
+     * 列表（分页 + 关键字 + 宠物类型 + 状态）
+     */
+    public function index()
+    {
+        $this->checkPermission('pet.list');
+
+        [$page, $limit] = $this->pageInfo();
+
+        $query = $this->filterQuery();
 
         $total = (int) (clone $query)->count();
         $list  = $query->order('p.id', 'desc')->page($page, $limit)->select()->toArray();
@@ -67,7 +83,7 @@ class PetManageController extends BaseController
             $license = Db::name('pet_license')->where('pet_id', (int) $item['id'])->find();
             if ($license) {
                 $license = is_array($license) ? $license : $license->toArray();
-                $item['license_code'] = self::maskCode((string) $license['code']);
+                $item['license_code'] = (string) $license['code'];
                 $item['license_status'] = (int) $license['status'];
                 $item['max_devices'] = (int) ($license['max_devices'] ?? 0);
             } else {
@@ -192,24 +208,6 @@ class PetManageController extends BaseController
     }
 
     /**
-     * 轮换激活码（旧码立即失效）
-     */
-    public function rotateLicense($id = 0)
-    {
-        $this->checkPermission('pet.license');
-
-        $id     = (int) ($id ?: $this->request->param('id'));
-        $result = PetService::rotateLicense($id);
-        if (empty($result['ok'])) {
-            return $this->fail((string) $result['msg'], 404);
-        }
-
-        $this->log('pet', 'rotate', '轮换宠物激活码 #' . $id);
-
-        return $this->success(['code' => $result['code']], '已重新生成激活码，旧码立即失效');
-    }
-
-    /**
      * 启停激活码
      */
     public function licenseStatus($id = 0)
@@ -232,20 +230,5 @@ class PetManageController extends BaseController
         $this->log('pet', 'license-status', ($status ? '启用' : '停用') . '宠物 #' . $id . ' 的激活码');
 
         return $this->success(null, $status ? '激活码已启用' : '激活码已停用');
-    }
-
-    /**
-     * 激活码脱敏：保留前 8 位
-     */
-    private static function maskCode(string $code): string
-    {
-        if ($code === '') {
-            return '';
-        }
-        if (strlen($code) <= 8) {
-            return $code;
-        }
-
-        return substr($code, 0, 8) . '****';
     }
 }
